@@ -79,7 +79,7 @@ final class Preset
         );
 
         $provider = new TracerProvider(
-            [new BatchSpanProcessor(new SpanExporter($transport), ClockFactory::getDefault())],
+            [new BatchSpanProcessor(new SpanExporter(new ResponseIgnoringTransport($transport)), ClockFactory::getDefault())],
             new ParentBased(new LogtideSampler($rate)),
             ResourceInfoFactory::defaultResource()->merge(ResourceInfo::create(Attributes::create($attributes))),
         );

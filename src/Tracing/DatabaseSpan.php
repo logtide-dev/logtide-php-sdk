@@ -54,6 +54,10 @@ final class DatabaseSpan
                 $text = substr($text, 0, self::MAX_TEXT) . '...';
             }
 
+            if ($text === '') {
+                return null;
+            }
+
             $operation = self::operation($text);
             $attributes = ['db.system' => $system, 'db.query.text' => $text];
             if ($operation !== null) {
