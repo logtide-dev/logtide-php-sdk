@@ -100,8 +100,27 @@ final class HttpServerSpan
         }
 
         $span->recordException($exception);
-        $span->setStatus(SpanStatus::ERROR, $exception->getMessage());
+        $clientError = self::clientErrorStatus($exception);
+        if ($clientError !== null) {
+            // a 404 or 403 thrown on purpose is an answer to the client, not a server error
+            $span->setAttribute('http.status_code', $clientError);
+            $span->setStatus(SpanStatus::OK);
+        } else {
+            $span->setStatus(SpanStatus::ERROR, $exception->getMessage());
+        }
         $hub->finishSpan($span);
+    }
+
+    /** The 4xx status of an HTTP exception of Slim or Symfony (also used by Laravel), else null. */
+    private static function clientErrorStatus(\Throwable $exception): ?int
+    {
+        $status = match (true) {
+            $exception instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface => $exception->getStatusCode(),
+            $exception instanceof \Slim\Exception\HttpException => $exception->getCode(),
+            default => null,
+        };
+
+        return is_int($status) && $status >= 400 && $status < 500 ? $status : null;
     }
 
     /** `traceparent` for the response: the server span's own id and its real sampled flag. */

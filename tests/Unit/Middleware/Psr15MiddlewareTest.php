@@ -231,4 +231,25 @@ final class Psr15MiddlewareTest extends TestCase
 
         $this->assertNull(LogtideSdk::getCurrentHub()->getScope()->getSpan());
     }
+
+    public function testExceptionThatMeansAClientErrorIsNotASpanError(): void
+    {
+        $handler = new class implements RequestHandlerInterface {
+            public function handle(ServerRequestInterface $request): ResponseInterface
+            {
+                throw new \Slim\Exception\HttpNotFoundException($request);
+            }
+        };
+
+        try {
+            (new Psr15Middleware())->process($this->request('/nope'), $handler);
+            self::fail('the exception must reach the application');
+        } catch (\Slim\Exception\HttpNotFoundException) {
+        }
+
+        $span = $this->transport->spans[0];
+        self::assertSame(SpanStatus::OK, $span->getStatus());
+        self::assertSame(404, $span->getAttributes()['http.status_code']);
+        self::assertSame('exception', $span->getEvents()[0]['name']);
+    }
 }
