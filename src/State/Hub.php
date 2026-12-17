@@ -197,6 +197,28 @@ final class Hub implements HubInterface
     }
 
     /**
+     * Ends the spans that were started but never finished (a request cut short, a fatal error) so
+     * they are exported instead of lost. Meant for the end of the process.
+     */
+    public function finishOpenSpans(): void
+    {
+        $client = $this->getClient();
+        if ($client === null) {
+            return;
+        }
+
+        foreach ($this->previousSpans as $span => $_) {
+            if (!$span->isFinished()) {
+                try {
+                    $client->finishSpan($span);
+                } catch (\Throwable $e) {
+                    // tracing must never break the host application
+                }
+            }
+        }
+    }
+
+    /**
      * @param array<string, mixed> $options
      * @return array<string, mixed>
      */
