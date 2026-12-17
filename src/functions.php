@@ -92,17 +92,54 @@ function getTraceparent(): string
     $span = $scope->getSpan();
 
     if ($span !== null) {
-        $flags = '01';
+        $flags = $span->isSampled() ? '01' : '00';
         return "00-{$span->getTraceId()}-{$span->getSpanId()}-{$flags}";
     }
 
     return $scope->getPropagationContext()->toTraceparent();
 }
 
-function continueTrace(string $traceparent): void
+/** The `tracestate` to send along with getTraceparent(), when there is one. */
+function getTracestate(): ?string
 {
-    $context = PropagationContext::fromTraceparent($traceparent);
+    $scope = LogtideSdk::getCurrentHub()->getScope();
+    $span = $scope->getSpan();
+
+    return $span !== null ? $span->getTraceState() : $scope->getPropagationContext()->getTraceState();
+}
+
+/**
+ * Headers to put on an outgoing request so the next service continues the trace.
+ *
+ * @return array<string, string>
+ */
+function getTraceHeaders(): array
+{
+    $headers = ['traceparent' => getTraceparent()];
+    $traceState = getTracestate();
+    if ($traceState !== null) {
+        $headers['tracestate'] = $traceState;
+    }
+
+    return $headers;
+}
+
+function continueTrace(string $traceparent, ?string $tracestate = null): void
+{
+    $context = PropagationContext::fromTraceparent($traceparent, $tracestate);
     if ($context !== null) {
         LogtideSdk::getCurrentHub()->getScope()->setPropagationContext($context);
     }
+}
+
+/**
+ * Sets up the OpenTelemetry SDK to export traces to LogTide.
+ *
+ * @param array{dsn?: string|null, api_url?: string|null, api_key?: string|null, service: string, environment?: string|null,
+ *     release?: string|null, traces_sample_rate?: float|int, set_global?: bool, timeout?: float} $config
+ * @return \OpenTelemetry\SDK\Trace\TracerProvider
+ */
+function configureOpenTelemetry(array $config): object
+{
+    return OpenTelemetry\Preset::configureTracing($config);
 }

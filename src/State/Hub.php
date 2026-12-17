@@ -9,6 +9,7 @@ use LogTide\ClientInterface;
 use LogTide\Enum\LogLevel;
 use LogTide\Event;
 use LogTide\EventHint;
+use LogTide\OpenTelemetry\Bridge;
 use LogTide\Tracing\Span;
 
 final class Hub implements HubInterface
@@ -18,8 +19,12 @@ final class Hub implements HubInterface
 
     private ?string $lastEventId = null;
 
+    /** @var \WeakMap<Span, ?Span> the span that was active when each span started */
+    private \WeakMap $previousSpans;
+
     public function __construct(?ClientInterface $client = null, ?Scope $scope = null)
     {
+        $this->previousSpans = new \WeakMap();
         $this->stack[] = [
             'client' => $client,
             'scope' => $scope ?? new Scope(),
@@ -135,6 +140,11 @@ final class Hub implements HubInterface
         $this->getScope()->addBreadcrumb($breadcrumb);
     }
 
+    /**
+     * Starts a span and makes it the active one. Parent, trace and sampling
+     * decision come from the active span, else from an inbound traceparent on
+     * the scope's propagation context, else the span is a new root.
+     */
     public function startSpan(string $operation, array $options = []): ?Span
     {
         $client = $this->getClient();
@@ -142,21 +152,25 @@ final class Hub implements HubInterface
             return null;
         }
 
-        $scope = $this->getScope();
-        $parentSpan = $scope->getSpan();
+        try {
+            $scope = $this->getScope();
+            $previous = $scope->getSpan();
+            $options = $this->inheritSpanOptions($options, $scope, $previous);
 
-        if ($parentSpan !== null) {
-            $options['trace_id'] = $options['trace_id'] ?? $parentSpan->getTraceId();
-            $options['parent_span_id'] = $options['parent_span_id'] ?? $parentSpan->getSpanId();
-        } else {
-            $options['trace_id'] = $options['trace_id'] ?? $scope->getPropagationContext()->getTraceId();
+            $span = Bridge::isEnabled() ? Bridge::startSpan($client, $operation, $options, $scope) : null;
+            $span ??= $client->startSpan($operation, $options);
+
+            $this->previousSpans[$span] = $previous;
+            $scope->setSpan($span);
+
+            return $span;
+        } catch (\Throwable $e) {
+            // tracing must never break the host application
+            return null;
         }
-
-        $span = $client->startSpan($operation, $options);
-        $scope->setSpan($span);
-        return $span;
     }
 
+    /** Finishes the span, exports it when sampled and makes the previously active span current again. */
     public function finishSpan(Span $span): void
     {
         $client = $this->getClient();
@@ -164,9 +178,57 @@ final class Hub implements HubInterface
             return;
         }
 
-        $client->finishSpan($span);
+        try {
+            $client->finishSpan($span);
+        } catch (\Throwable $e) {
+            // tracing must never break the host application
+        }
+
+        $scope = $this->getScope();
+        if ($scope->getSpan() !== $span) {
+            return;
+        }
+
+        $previous = $this->previousSpans[$span] ?? null;
+        while ($previous !== null && $previous->isFinished()) {
+            $previous = $this->previousSpans[$previous] ?? null;
+        }
+        $scope->setSpan($previous);
     }
 
+    /**
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    private function inheritSpanOptions(array $options, Scope $scope, ?Span $parent): array
+    {
+        if ($parent !== null && !$parent->isFinished()) {
+            $sameTrace = !isset($options['trace_id']) || $options['trace_id'] === $parent->getTraceId();
+            $options['trace_id'] = $parent->getTraceId();
+            if ($sameTrace) {
+                $options['parent_span_id'] = $options['parent_span_id'] ?? $parent->getSpanId();
+                if (!isset($options['sampled'])) {
+                    $options['sampled'] = $parent->isSampled();
+                    $options['trace_state'] = $options['trace_state'] ?? $parent->getTraceState();
+                }
+            }
+
+            return $options;
+        }
+
+        $context = $scope->getPropagationContext();
+        $options['trace_id'] = $options['trace_id'] ?? $context->getTraceId();
+
+        if ($context->isRemote() && $options['trace_id'] === $context->getTraceId()) {
+            $options['parent_span_id'] = $options['parent_span_id'] ?? $context->getParentSpanId();
+            if (!isset($options['sampled'])) {
+                $options['sampled'] = $context->isSampled();
+                $options['trace_state'] = $options['trace_state'] ?? $context->getTraceState();
+            }
+        }
+
+        return $options;
+    }
     public function flush(): void
     {
         $client = $this->getClient();

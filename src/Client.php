@@ -12,7 +12,9 @@ use LogTide\Enum\SpanStatus;
 use LogTide\Integration\IntegrationRegistry;
 use LogTide\Serializer\ErrorSerializer;
 use LogTide\State\Scope;
+use LogTide\Tracing\Sampler;
 use LogTide\Tracing\Span;
+use LogTide\Tracing\TraceId;
 use LogTide\Transport\TransportInterface;
 
 final class Client implements ClientInterface
@@ -81,14 +83,43 @@ final class Client implements ClientInterface
         return $this->captureEvent($event, $scope);
     }
 
+    /**
+     * Options: kind, trace_id, parent_span_id, service, links, attributes,
+     * start_time (unix seconds), sampled and trace_state. When `sampled` is
+     * absent the span is treated as the root of a trace and `traces_sample_rate`
+     * is applied to its trace id; children pass the decision of their parent.
+     */
     public function startSpan(string $operation, array $options = []): Span
     {
+        $traceId = $options['trace_id'] ?? (string) TraceId::generate();
+
+        if (isset($options['sampled'])) {
+            $sampled = (bool) $options['sampled'];
+            $traceState = $options['trace_state'] ?? null;
+        } else {
+            $rate = $this->options->getTracesSampleRate();
+            $sampled = Sampler::shouldSample($traceId, $rate);
+            $traceState = $sampled ? Sampler::traceState($rate) : null;
+        }
+
+        $links = [];
+        foreach ($options['links'] ?? [] as $link) {
+            if (is_array($link) && isset($link['traceId'], $link['spanId'])) {
+                $links[] = $link;
+            }
+        }
+
         return new Span(
             operation: $operation,
             kind: $options['kind'] ?? SpanKind::INTERNAL,
             parentSpanId: $options['parent_span_id'] ?? null,
-            traceId: $options['trace_id'] ?? null,
+            traceId: $traceId,
             serviceName: $options['service'] ?? null,
+            links: $links,
+            sampled: $sampled,
+            traceState: $traceState,
+            startTime: $options['start_time'] ?? null,
+            attributes: $options['attributes'] ?? [],
         );
     }
 
@@ -98,11 +129,19 @@ final class Client implements ClientInterface
             $span->finish();
         }
 
-        if ($this->shouldSampleTrace()) {
+        // the sampling decision was made once, when the trace started
+        if ($span->isBridged() || !$span->isSampled() || !$span->claimExport()) {
+            return;
+        }
+
+        try {
             $this->transport->sendSpans([$span]);
+        } catch (\Throwable $e) {
+            if ($this->options->isDebug()) {
+                error_log('[LogTide] could not hand span to transport: ' . $e->getMessage());
+            }
         }
     }
-
     public function flush(): void
     {
         $this->transport->flush();
@@ -176,18 +215,6 @@ final class Client implements ClientInterface
     private function shouldSampleLog(): bool
     {
         $rate = $this->options->getSampleRate();
-        if ($rate >= 1.0) {
-            return true;
-        }
-        if ($rate <= 0.0) {
-            return false;
-        }
-        return (mt_rand() / mt_getrandmax()) < $rate;
-    }
-
-    private function shouldSampleTrace(): bool
-    {
-        $rate = $this->options->getTracesSampleRate();
         if ($rate >= 1.0) {
             return true;
         }

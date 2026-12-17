@@ -8,6 +8,7 @@ use LogTide\Breadcrumb\Breadcrumb;
 use LogTide\Breadcrumb\BreadcrumbBuffer;
 use LogTide\Enum\LogLevel;
 use LogTide\Event;
+use LogTide\OpenTelemetry\Bridge;
 use LogTide\Tracing\PropagationContext;
 use LogTide\Tracing\Span;
 
@@ -153,12 +154,14 @@ final class Scope
             $event->setLevel($this->level);
         }
 
-        $traceId = $this->span?->getTraceId() ?? $this->propagationContext->getTraceId();
+        // the span in progress, else the active OpenTelemetry span, else the request context
+        $otel = $this->span === null ? Bridge::activeContext() : null;
+        $traceId = $this->span?->getTraceId() ?? $otel[0] ?? $this->propagationContext->getTraceId();
         if ($event->getTraceId() === null) {
             $event->setTraceId($traceId);
         }
 
-        $spanId = $this->span?->getSpanId() ?? $this->propagationContext->getSpanId();
+        $spanId = $this->span?->getSpanId() ?? $otel[1] ?? $this->propagationContext->getSpanId();
         if ($event->getSpanId() === null) {
             $event->setSpanId($spanId);
         }
