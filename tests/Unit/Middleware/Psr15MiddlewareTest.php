@@ -188,6 +188,43 @@ final class Psr15MiddlewareTest extends TestCase
         $this->assertSame('RuntimeException', $span->getEvents()[0]['attributes']['exception.type']);
     }
 
+    public function testCapturedExceptionLogCarriesTheRequestSpan(): void
+    {
+        $logs = new class implements TransportInterface {
+            /** @var \LogTide\Event[] */
+            public array $events = [];
+            /** @var Span[] */
+            public array $spans = [];
+
+            public function sendLogs(array $events): void
+            {
+                $this->events = array_merge($this->events, $events);
+            }
+
+            public function sendSpans(array $spans): void
+            {
+                $this->spans = array_merge($this->spans, $spans);
+            }
+
+            public function flush(): void
+            {
+            }
+
+            public function close(): void
+            {
+            }
+        };
+        LogtideSdk::setCurrentHub(new Hub(new Client(Options::fromArray(['default_integrations' => false]), $logs)));
+
+        try {
+            (new Psr15Middleware())->process($this->request('/x'), $this->handler(200, new \RuntimeException('boom')));
+        } catch (\RuntimeException) {
+        }
+
+        $this->assertSame($logs->spans[0]->getTraceId(), $logs->events[0]->getTraceId());
+        $this->assertSame($logs->spans[0]->getSpanId(), $logs->events[0]->getSpanId());
+    }
+
     public function testScopeIsRestoredAfterTheRequest(): void
     {
         (new Psr15Middleware())->process($this->request('/x'), $this->handler());

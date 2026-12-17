@@ -73,8 +73,9 @@ class Psr15Middleware implements MiddlewareInterface
             try {
                 $response = $handler->handle($request);
             } catch (\Throwable $e) {
-                HttpServerSpan::fail($hub, $span, $e);
+                // captured while the span is still active, so the log carries its ids
                 $hub->captureException($e);
+                HttpServerSpan::fail($hub, $span, $e);
                 throw $e;
             }
 
