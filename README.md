@@ -219,6 +219,9 @@ middleware and integrations do not open a second server span: they add the route
 OpenTelemetry span (or start one through OpenTelemetry when none is active), and logs carry the active OpenTelemetry
 span's ids. Call `$provider->shutdown()` when your process ends if it does not exit normally.
 
+`configureOpenTelemetry()` only sets up the OpenTelemetry side. It does not create the LogTide client, so call `\LogTide\init([...])`
+as well (the framework packages do that from their config); without a client the SDK's middleware and spans are no-ops.
+
 ---
 
 ## Monolog Integration
