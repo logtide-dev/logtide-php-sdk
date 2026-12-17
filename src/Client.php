@@ -15,6 +15,7 @@ use LogTide\State\Scope;
 use LogTide\Tracing\Sampler;
 use LogTide\Tracing\Span;
 use LogTide\Tracing\TraceId;
+use LogTide\Transport\BatchTransport;
 use LogTide\Transport\TransportInterface;
 
 final class Client implements ClientInterface
@@ -145,6 +146,17 @@ final class Client implements ClientInterface
     public function flush(): void
     {
         $this->transport->flush();
+    }
+
+    /**
+     * Sends buffered data when `flush_interval` has passed since the last attempt. Cheap: it
+     * returns at once when nothing is due. For workers to call between units of work.
+     */
+    public function flushIfDue(): void
+    {
+        if ($this->transport instanceof BatchTransport) {
+            $this->transport->flushIfDue();
+        }
     }
 
     public function close(): void

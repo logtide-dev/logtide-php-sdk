@@ -327,4 +327,89 @@ final class BatchTransportTest extends TestCase
 
         $this->assertCount(2, $spanTransport->sentSpans);
     }
+
+    public function testAddingAfterTheIntervalFlushesWhatIsBuffered(): void
+    {
+        $logTransport = $this->createSpyTransport();
+        $batch = $this->createBatchTransport($logTransport, null, ['flush_interval' => 30]);
+
+        $batch->sendLogs([$this->createEvent()]);
+        $this->assertEmpty($logTransport->sentLogs);
+
+        usleep(50_000);
+        $batch->sendLogs([$this->createEvent()]);
+
+        $this->assertCount(1, $logTransport->sentLogs);
+        $this->assertCount(2, $logTransport->sentLogs[0]);
+    }
+
+    public function testSpansFlushByIntervalToo(): void
+    {
+        $spanTransport = $this->createSpyTransport();
+        $batch = $this->createBatchTransport(null, $spanTransport, ['flush_interval' => 30]);
+
+        usleep(50_000);
+        $batch->sendSpans([new Span('a')]);
+
+        $this->assertCount(1, $spanTransport->sentSpans);
+    }
+
+    public function testFlushIfDueDoesNothingBeforeTheIntervalOrWhenEmpty(): void
+    {
+        $logTransport = $this->createSpyTransport();
+        $batch = $this->createBatchTransport($logTransport, null, ['flush_interval' => 60_000]);
+
+        $batch->flushIfDue();
+        $batch->sendLogs([$this->createEvent()]);
+        $batch->flushIfDue();
+
+        $this->assertEmpty($logTransport->sentLogs);
+    }
+
+    public function testFlushIfDueSendsAnIdleBufferOnceTheIntervalPassed(): void
+    {
+        $logTransport = $this->createSpyTransport();
+        $batch = $this->createBatchTransport($logTransport, null, ['flush_interval' => 30]);
+
+        $batch->sendLogs([$this->createEvent()]);
+        usleep(50_000);
+        $batch->flushIfDue();
+        $batch->flushIfDue();
+
+        $this->assertCount(1, $logTransport->sentLogs);
+    }
+
+    public function testIntervalZeroTurnsTimedFlushOff(): void
+    {
+        $logTransport = $this->createSpyTransport();
+        $batch = $this->createBatchTransport($logTransport, null, ['flush_interval' => 0]);
+
+        $batch->sendLogs([$this->createEvent()]);
+        usleep(20_000);
+        $batch->sendLogs([$this->createEvent()]);
+        $batch->flushIfDue();
+
+        $this->assertEmpty($logTransport->sentLogs);
+    }
+
+    public function testFailedTimedFlushCountsAsAnAttemptAndDoesNotRetryOrBlock(): void
+    {
+        $failing = $this->createFailingTransport();
+        $batch = $this->createBatchTransport($failing, null, [
+            'flush_interval' => 40,
+            'batch_size' => 100,
+            'max_retries' => 3,
+            'retry_delay_ms' => 500,
+        ]);
+
+        $batch->sendLogs([$this->createEvent()]);
+        usleep(60_000);
+
+        $start = microtime(true);
+        $batch->sendLogs([$this->createEvent()]);
+        $batch->sendLogs([$this->createEvent()]);
+        $this->assertLessThan(0.3, microtime(true) - $start, 'no retry backoff on a timed flush');
+        $this->assertSame(1, $batch->getMetrics()['errors'], 'the second add is inside the interval, no new attempt');
+        $this->assertSame(3, $batch->getMetrics()['buffer_size'], 'nothing is lost');
+    }
 }

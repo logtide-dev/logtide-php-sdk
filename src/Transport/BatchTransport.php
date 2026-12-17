@@ -23,6 +23,8 @@ final class BatchTransport implements TransportInterface
     private readonly int $maxRetries;
     private readonly int $retryDelayMs;
     private readonly bool $debug;
+    private readonly int $flushIntervalNs;
+    private int $lastFlushAttempt;
 
     private int $logsSent = 0;
     private int $logsDropped = 0;
@@ -39,6 +41,8 @@ final class BatchTransport implements TransportInterface
         $this->maxRetries = $options->getMaxRetries();
         $this->retryDelayMs = $options->getRetryDelayMs();
         $this->debug = $options->isDebug();
+        $this->flushIntervalNs = max(0, $options->getFlushInterval()) * 1_000_000;
+        $this->lastFlushAttempt = hrtime(true);
 
         $this->circuitBreaker = new CircuitBreaker(
             $options->getCircuitBreakerThreshold(),
@@ -59,6 +63,8 @@ final class BatchTransport implements TransportInterface
 
         if (count($this->logBuffer) >= $this->batchSize) {
             $this->flushLogs();
+        } else {
+            $this->flushIfDue();
         }
     }
 
@@ -73,13 +79,39 @@ final class BatchTransport implements TransportInterface
 
         if (count($this->spanBuffer) >= $this->batchSize) {
             $this->flushSpans();
+        } else {
+            $this->flushIfDue();
         }
     }
 
     public function flush(): void
     {
+        $this->lastFlushAttempt = hrtime(true);
         $this->flushLogs();
         $this->flushSpans();
+    }
+
+    /**
+     * Sends what is buffered when `flush_interval` has passed since the last attempt. There is no
+     * background timer: this runs when something is added and wherever a long running process
+     * calls it between units of work. It makes a single attempt, so a server that is down costs
+     * one failed request per interval, not the retry backoff on every job. Does nothing when the
+     * interval is 0 or less, the buffers are empty, or the interval has not passed.
+     */
+    public function flushIfDue(): void
+    {
+        if ($this->flushIntervalNs <= 0 || ($this->logBuffer === [] && $this->spanBuffer === [])) {
+            return;
+        }
+
+        $now = hrtime(true);
+        if ($now - $this->lastFlushAttempt < $this->flushIntervalNs) {
+            return;
+        }
+        $this->lastFlushAttempt = $now;
+
+        $this->flushLogs(false);
+        $this->flushSpans(false);
     }
 
     public function close(): void
@@ -104,7 +136,7 @@ final class BatchTransport implements TransportInterface
         return $this->circuitBreaker;
     }
 
-    private function flushLogs(): void
+    private function flushLogs(bool $retry = true): void
     {
         if (empty($this->logBuffer)) {
             return;
@@ -118,14 +150,14 @@ final class BatchTransport implements TransportInterface
         $logs = $this->logBuffer;
         $this->logBuffer = [];
 
-        if ($this->sendWithRetry(fn() => $this->logTransport->sendLogs($logs))) {
+        if ($this->sendWithRetry(fn() => $this->logTransport->sendLogs($logs), $retry)) {
             $this->logsSent += count($logs);
         } else {
             $this->reBuffer($logs);
         }
     }
 
-    private function flushSpans(): void
+    private function flushSpans(bool $retry = true): void
     {
         if (empty($this->spanBuffer)) {
             return;
@@ -139,12 +171,16 @@ final class BatchTransport implements TransportInterface
         $spans = $this->spanBuffer;
         $this->spanBuffer = [];
 
-        $this->sendWithRetry(fn() => $this->spanTransport->sendSpans($spans));
+        if (!$this->sendWithRetry(fn() => $this->spanTransport->sendSpans($spans), $retry) && !$retry) {
+            // a timed attempt that failed keeps its spans for the next one
+            $this->spanBuffer = array_slice(array_merge($spans, $this->spanBuffer), 0, $this->maxBufferSize);
+        }
     }
 
-    private function sendWithRetry(callable $send): bool
+    private function sendWithRetry(callable $send, bool $retry = true): bool
     {
-        for ($attempt = 0; $attempt <= $this->maxRetries; $attempt++) {
+        $maxRetries = $retry ? $this->maxRetries : 0;
+        for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
             try {
                 $send();
                 $this->circuitBreaker->recordSuccess();
@@ -152,7 +188,7 @@ final class BatchTransport implements TransportInterface
             } catch (\Throwable $e) {
                 $this->errors++;
 
-                if ($attempt < $this->maxRetries) {
+                if ($attempt < $maxRetries) {
                     $this->retries++;
                     $delay = $this->retryDelayMs * (2 ** $attempt);
                     $this->debugLog("Retry " . ($attempt + 1) . "/{$this->maxRetries} after {$delay}ms: {$e->getMessage()}");

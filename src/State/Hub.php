@@ -251,6 +251,19 @@ final class Hub implements HubInterface
 
         return $options;
     }
+    /** Flushes what is due by `flush_interval`; for long running workers. Not part of HubInterface. */
+    public function flushIfDue(): void
+    {
+        try {
+            $client = $this->getClient();
+            if ($client instanceof \LogTide\Client) {
+                $client->flushIfDue();
+            }
+        } catch (\Throwable) {
+            // telemetry must never break the host application
+        }
+    }
+
     public function flush(): void
     {
         $client = $this->getClient();
