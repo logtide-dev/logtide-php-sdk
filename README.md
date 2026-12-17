@@ -113,7 +113,7 @@ $hub->withScope(function () use ($hub) {
 | `environment` | `string` | `null` | Environment (e.g. `production`, `staging`) |
 | `release` | `string` | `null` | Release / version identifier |
 | `batch_size` | `int` | `100` | Logs to batch before sending |
-| `flush_interval` | `int` | `5000` | Auto-flush interval in ms |
+| `flush_interval` | `int` | `5000` | Flush buffered logs and spans when this many ms passed since the last attempt, checked when something is added and wherever a worker calls `Hub::flushIfDue()` (there is no background timer). `0` turns it off |
 | `max_buffer_size` | `int` | `10000` | Max logs in buffer before dropping |
 | `max_retries` | `int` | `3` | Max retry attempts on failure |
 | `retry_delay_ms` | `int` | `1000` | Initial retry delay (exponential backoff) |
