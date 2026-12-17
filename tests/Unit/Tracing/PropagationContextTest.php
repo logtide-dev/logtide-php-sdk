@@ -144,4 +144,25 @@ final class PropagationContextTest extends TestCase
         $this->assertNotNull($ctx2);
         $this->assertFalse($ctx2->isSampled());
     }
+
+    public function testAllZeroIdsAreRejected(): void
+    {
+        $this->assertNull(PropagationContext::fromTraceparent('00-' . str_repeat('0', 32) . '-' . str_repeat('b', 16) . '-01'));
+        $this->assertNull(PropagationContext::fromTraceparent('00-' . str_repeat('a', 32) . '-' . str_repeat('0', 16) . '-01'));
+    }
+
+    public function testNonHexIdsAreRejected(): void
+    {
+        $this->assertNull(PropagationContext::fromTraceparent('00-' . str_repeat('g', 32) . '-' . str_repeat('b', 16) . '-01'));
+    }
+
+    public function testInboundContextIsRemoteAndKeepsTraceState(): void
+    {
+        $ctx = PropagationContext::fromTraceparent('00-' . str_repeat('a', 32) . '-' . str_repeat('b', 16) . '-01', 'vendor=1');
+
+        $this->assertNotNull($ctx);
+        $this->assertTrue($ctx->isRemote());
+        $this->assertSame('vendor=1', $ctx->getTraceState());
+        $this->assertFalse(PropagationContext::create()->isRemote());
+    }
 }

@@ -11,6 +11,7 @@ final class PropagationContext
         private readonly string $spanId,
         private readonly ?string $parentSpanId = null,
         private readonly bool $sampled = true,
+        private readonly ?string $traceState = null,
     ) {
     }
 
@@ -22,24 +23,35 @@ final class PropagationContext
         );
     }
 
-    public static function fromTraceparent(string $traceparent): ?self
+    public static function fromTraceparent(string $traceparent, ?string $traceState = null): ?self
     {
-        $parts = explode('-', $traceparent);
-        if (count($parts) < 4) {
+        $parts = explode('-', trim($traceparent));
+        if (count($parts) !== 4) {
             return null;
         }
 
         [$version, $traceId, $parentSpanId, $flags] = $parts;
 
-        if ($version !== '00' || strlen($traceId) !== 32 || strlen($parentSpanId) !== 16) {
+        if ($version !== '00' || !preg_match('/^[0-9a-f]{2}$/', $flags)) {
             return null;
         }
+
+        if (!preg_match('/^[0-9a-f]{32}$/', $traceId) || preg_match('/^0+$/', $traceId)) {
+            return null;
+        }
+
+        if (!preg_match('/^[0-9a-f]{16}$/', $parentSpanId) || preg_match('/^0+$/', $parentSpanId)) {
+            return null;
+        }
+
+        $traceState = $traceState !== null && trim($traceState) !== '' ? trim($traceState) : null;
 
         return new self(
             $traceId,
             (string) SpanId::generate(),
             $parentSpanId,
             (hexdec($flags) & 1) === 1,
+            $traceState,
         );
     }
 
@@ -67,5 +79,16 @@ final class PropagationContext
     public function isSampled(): bool
     {
         return $this->sampled;
+    }
+
+    public function getTraceState(): ?string
+    {
+        return $this->traceState;
+    }
+
+    /** True when the context came from an inbound traceparent (a span id someone else owns is its parent). */
+    public function isRemote(): bool
+    {
+        return $this->parentSpanId !== null;
     }
 }
