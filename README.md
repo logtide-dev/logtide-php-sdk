@@ -22,7 +22,8 @@
 - **Hub** - global singleton for convenient access across your app
 - **Scope** - per-request context isolation with tags, extras, and breadcrumbs
 - **BatchTransport** - automatic batching with retry logic and circuit breaker
-- **Distributed tracing** - W3C Trace Context (`traceparent`) propagation
+- **Distributed tracing** - W3C Trace Context (`traceparent`, `tracestate`) propagation, sampling once per trace
+- **OpenTelemetry preset** - one call to export the OpenTelemetry SDK's traces to LogTide
 - **Monolog integration** - `LogtideHandler` and `BreadcrumbHandler`
 - **PSR-15 middleware** - generic HTTP request tracing
 - **Built-in integrations** - error/exception listeners, request and environment capture
@@ -136,25 +137,87 @@ $hub->withScope(function () use ($hub) {
 ## Distributed Tracing
 
 ```php
-use LogTide\Tracing\PropagationContext;
+use LogTide\Enum\SpanKind;
+use LogTide\Enum\SpanStatus;
 
-// Parse incoming traceparent header
-$traceparent = $request->getHeaderLine('traceparent');
-\LogTide\continueTrace($traceparent);
+// Continue the trace of an incoming request (traceparent and, optionally, tracestate)
+\LogTide\continueTrace($request->getHeaderLine('traceparent'), $request->getHeaderLine('tracestate'));
 
-// Start a span
+// Start a span. `kind` defaults to INTERNAL; `links` and `attributes` are optional.
 $span = \LogTide\startSpan('db.query', [
-    'kind' => \LogTide\Enum\SpanKind::CLIENT,
+    'kind' => SpanKind::CLIENT,
+    'attributes' => ['db.system' => 'mysql'],
+    'links' => [['traceId' => $otherTraceId, 'spanId' => $otherSpanId, 'attributes' => ['reason' => 'batch']]],
 ]);
 
-// ... do work ...
+$span->setAttribute('rows', 12);
+$span->addEvent('cache.miss', ['key' => 'user:42']);
 
-// Finish the span
-\LogTide\finishSpan($span);
+try {
+    // ... do work ...
+} catch (\Throwable $e) {
+    $span->recordException($e);            // adds an `exception` event
+    $span->setStatus(SpanStatus::ERROR, $e->getMessage());
+    throw $e;
+} finally {
+    \LogTide\finishSpan($span);            // the previously active span becomes current again
+}
 
-// Get traceparent for outgoing requests
-$outgoingHeader = \LogTide\getTraceparent();
+// Headers for an outgoing request: traceparent of the active span with its real sampled flag, plus tracestate
+$headers = \LogTide\getTraceHeaders();
 ```
+
+How spans behave:
+
+- A span started while another one is active is its child. Finishing a span makes the previous one current again.
+- A request with a valid `traceparent` makes its span id the parent of the server span (all-zero ids are ignored). Without
+  one the server span is a root.
+- `traces_sample_rate` is applied once, to the root of a trace, using the trace id (`T = ceil((1 - rate) * 2^56)`, kept
+  when the last 14 hex digits of the trace id are at or above `T`). Children, and requests that arrive with a
+  `traceparent`, follow the decision of their parent: flag `00` means the spans are not exported (logs still are).
+  Sampled roots carry `tracestate: ot=th:<T>` so LogTide can scale counts; an inbound `tracestate` is kept as it is.
+- Spans left open when the process ends are finished and exported at shutdown.
+- Logs captured while a span is active carry its `trace_id` and `span_id`.
+
+Public API: `Span::setAttribute(string $key, mixed $value)`, `setAttributes(array)`, `addEvent(string $name, array $attributes = [])`,
+`recordException(\Throwable $e, array $attributes = [])`, `addLink(string $traceId, string $spanId, array $attributes = [])`,
+`updateName(string $name)`, `setStatus(SpanStatus $status, ?string $message = null)`,
+`finish(?SpanStatus $status = null, ?string $message = null, ?float $endTime = null)`.
+
+### Database queries
+
+`LogTide\Tracing\DatabaseSpan::record($hub, $system, $sql, $startTime, $endTime, $database = null, $stripLiterals = false)` turns a
+query whose duration is already known into a CLIENT span of the active span (`db.system`, `db.query.text`, never bindings).
+It does nothing when there is no active sampled span. The Laravel and WordPress packages use it.
+
+---
+
+## OpenTelemetry
+
+If you already use the OpenTelemetry SDK, one call points it at LogTide. The packages are optional:
+
+```bash
+composer require open-telemetry/api open-telemetry/sdk open-telemetry/exporter-otlp guzzlehttp/guzzle
+```
+
+```php
+$provider = \LogTide\configureOpenTelemetry([
+    'dsn' => 'https://lp_your_key@your-instance.com',   // or 'api_url' + 'api_key'
+    'service' => 'checkout',
+    'environment' => 'production',
+    'release' => '1.4.0',
+    'traces_sample_rate' => 0.25,
+    'set_global' => true,                                // register the global provider and the W3C propagator
+]);
+```
+
+`\LogTide\configureOpenTelemetry(array $config): \OpenTelemetry\SDK\Trace\TracerProvider` (same as
+`\LogTide\OpenTelemetry\Preset::configureTracing()`) builds a provider with an OTLP/HTTP exporter to
+`{api_url}/v1/otlp/traces` (header `X-API-Key`), a parent based sampler that applies the rule above to roots and stamps
+`ot=th:<T>` on them, and the service, environment and release as resource attributes. With the preset on, the SDK's
+middleware and integrations do not open a second server span: they add the route, status and exceptions to the active
+OpenTelemetry span (or start one through OpenTelemetry when none is active), and logs carry the active OpenTelemetry
+span's ids. Call `$provider->shutdown()` when your process ends if it does not exit normally.
 
 ---
 

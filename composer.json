@@ -30,7 +30,10 @@
   },
   "suggest": {
     "guzzlehttp/guzzle": "Required for GuzzleHttpClient transport (^7.8)",
-    "monolog/monolog": "Required for Monolog handlers (^3.0)"
+    "monolog/monolog": "Required for Monolog handlers (^3.0)",
+    "open-telemetry/api": "Required for the OpenTelemetry preset, \\LogTide\\configureOpenTelemetry() (^1.13)",
+    "open-telemetry/sdk": "Required for the OpenTelemetry preset (^1.19)",
+    "open-telemetry/exporter-otlp": "Required for the OpenTelemetry preset (^1.7)"
   },
   "autoload": {
     "psr-4": {
