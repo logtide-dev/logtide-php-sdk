@@ -1,0 +1,104 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LogTide\Ai\Anthropic;
+
+use Anthropic\Core\BaseClient;
+use LogTide\Ai\Recording;
+
+/**
+ * Copies a client, and the services that hold it, so that the copy carries the recording
+ * middleware. The original is not touched.
+ *
+ * @internal
+ */
+final class Wrapper
+{
+    /** What the stand-in for the beta messages service implements. */
+    private const BETA_METHODS = ['create', 'createStream', 'countTokens', 'thread', 'toolRunner'];
+
+    private function __construct()
+    {
+    }
+
+    /** @param array<string, mixed> $options */
+    public static function wrap(BaseClient $client, array $options): BaseClient
+    {
+        $copy = self::copy($client, new Middleware($options));
+
+        // The tool runner and the message threads send later, so the context is taken when they are
+        // made. Older releases without them keep their own beta service.
+        if (self::canStandIn()) {
+            try {
+                /** @var \Closure(): \Anthropic\Client $bound only an Anthropic\Client takes the stand-in */
+                $bound = static fn (): BaseClient => self::copy($client, new Middleware($options, Recording::capture($options)));
+                $property = new \ReflectionProperty($copy, 'beta');
+                $property->setValue($copy, new Beta($property->getValue($copy), $bound));
+            } catch (\Throwable) {
+                // a client whose beta service has its own type keeps it
+            }
+        }
+
+        return $copy;
+    }
+
+    /**
+     * Asked before the stand-in is loaded: a release with a method it lacks could not load it at all.
+     */
+    private static function canStandIn(): bool
+    {
+        return class_exists(\Anthropic\Lib\Threads\BetaMessageThread::class)
+            && array_diff(get_class_methods(\Anthropic\ServiceContracts\Beta\MessagesContract::class), self::BETA_METHODS) === [];
+    }
+
+    private static function copy(BaseClient $client, Middleware $middleware): BaseClient
+    {
+        /** @var \SplObjectStorage<object, object> $copies */
+        $copies = new \SplObjectStorage();
+
+        /** @var BaseClient */
+        return self::rebind($client, $middleware, $copies);
+    }
+
+    /** @param \SplObjectStorage<object, object> $copies */
+    private static function rebind(object $object, Middleware $middleware, \SplObjectStorage $copies): object
+    {
+        if ($object instanceof Beta) {
+            $object = $object->inner;
+        }
+        if (isset($copies[$object])) {
+            return $copies[$object];
+        }
+        $copy = clone $object;
+        $copies[$object] = $copy;
+
+        for ($class = new \ReflectionClass($object); $class !== false; $class = $class->getParentClass()) {
+            foreach ($class->getProperties() as $property) {
+                if ($property->isStatic() || $property->isReadOnly() || !$property->isInitialized($copy)) {
+                    continue;
+                }
+                $value = $property->getValue($copy);
+                if (is_object($value) && self::holdsAClient($value)) {
+                    $property->setValue($copy, self::rebind($value, $middleware, $copies));
+                }
+            }
+        }
+
+        if ($copy instanceof BaseClient) {
+            $property = new \ReflectionProperty(BaseClient::class, 'options');
+            $options = $property->getValue($copy);
+            $others = array_filter($options->middleware ?? [], static fn (mixed $m): bool => !$m instanceof Middleware);
+            $property->setValue($copy, $options->withMiddleware([$middleware, ...array_values($others)]));
+        }
+
+        return $copy;
+    }
+
+    private static function holdsAClient(object $value): bool
+    {
+        return $value instanceof BaseClient
+            || $value instanceof Beta
+            || (str_starts_with($value::class, 'Anthropic\\') && str_ends_with($value::class, 'Service'));
+    }
+}
