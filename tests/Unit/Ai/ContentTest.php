@@ -160,6 +160,29 @@ final class ContentTest extends AiTestCase
         $this->assertStringContainsString('body text', $this->exported());
     }
 
+    public function testAStreamKeepsABoundedAmountOfContent(): void
+    {
+        $format = new \LogTide\Ai\Format\MessagesFormat();
+        $delta = static fn (array $delta, int $index): array => ['type' => 'content_block_delta', 'index' => $index, 'delta' => $delta];
+        $format->add(['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'text', 'text' => '']], true);
+        $format->add(['type' => 'content_block_start', 'index' => 1, 'content_block' => ['type' => 'tool_use', 'name' => 'f']], true);
+        $format->add($delta(['partial_json' => '{"file_url":"https://private.example/x","pad":"'], 1), true);
+        for ($i = 0; $i < 200; $i++) {
+            $format->add($delta(['text' => str_repeat('é', 500)], 0), true);
+            $format->add($delta(['partial_json' => str_repeat('a', 1000)], 1), true);
+        }
+
+        $kept = serialize($format);
+        $this->assertLessThan(3 * 32768, strlen($kept));
+
+        $call = startAiCall(['capture_content' => true]);
+        $format->finish($call);
+        $call->end();
+        // half a JSON document cannot be scrubbed, so it is not exported
+        $this->assertStringNotContainsString('private.example', $this->exported());
+        $this->assertIsArray(json_decode($this->span()['attrs']['gen_ai.output.messages'], true));
+    }
+
     public function testLinksWrittenInTextStay(): void
     {
         $client = wrapOpenAI($this->openai(), ['capture_content' => true]);

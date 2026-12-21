@@ -96,7 +96,14 @@ final class ChatFormat extends Format
 
     public function finish(AiCall $call): void
     {
-        $this->record($call, $this->data + ['choices' => array_values($this->choices)]);
+        $choices = array_values($this->choices);
+        foreach ($choices as &$choice) {
+            foreach ($choice['message']['tool_calls'] ?? [] as $i => $tool) {
+                $choice['message']['tool_calls'][$i]['function']['arguments'] = self::arguments($tool['function']['arguments']);
+            }
+        }
+        unset($choice);
+        $this->record($call, $this->data + ['choices' => $choices]);
     }
 
     /**

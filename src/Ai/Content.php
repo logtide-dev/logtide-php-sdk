@@ -14,7 +14,7 @@ final class Content
 {
     public const MAX_LENGTH = 10240;
 
-    private const CUT = '…[truncated]';
+    public const CUT = '…[truncated]';
 
     private const MAX_DEPTH = 32;
 

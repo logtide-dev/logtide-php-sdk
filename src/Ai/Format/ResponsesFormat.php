@@ -78,7 +78,12 @@ final class ResponsesFormat extends Format
     {
         $type = $event['type'] ?? null;
         if (is_array($event['response'] ?? null)) {
-            $this->data = $event['response'];
+            $response = $event['response'];
+            // the answer itself is only kept to be exported
+            if (!$capture) {
+                unset($response['output']);
+            }
+            $this->data = (array) self::bounded($response);
         } elseif ($type === 'error') {
             $this->data = ['status' => 'failed', 'error' => $event] + $this->data;
         }
@@ -87,7 +92,7 @@ final class ResponsesFormat extends Format
             return;
         }
         if ($type === 'response.output_item.added' || $type === 'response.output_item.done') {
-            $this->items[$index] = is_array($event['item'] ?? null) ? $event['item'] : [];
+            $this->items[$index] = is_array($event['item'] ?? null) ? (array) self::bounded($event['item']) : [];
         } elseif ($type === 'response.output_text.delta' || $type === 'response.refusal.delta') {
             $field = $type === 'response.output_text.delta' ? 'text' : 'refusal';
             $position = self::int($event['content_index'] ?? null) ?? 0;
@@ -109,7 +114,13 @@ final class ResponsesFormat extends Format
         $data = $this->data;
         if (empty($data['output'])) {
             ksort($this->items);
-            $data['output'] = array_values($this->items);
+            $data['output'] = array_map(static function (array $item): array {
+                if (is_string($item['arguments'] ?? null)) {
+                    $item['arguments'] = self::arguments($item['arguments']);
+                }
+
+                return $item;
+            }, array_values($this->items));
         }
         $this->record($call, $data);
     }

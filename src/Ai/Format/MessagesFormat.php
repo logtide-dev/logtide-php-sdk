@@ -84,7 +84,7 @@ final class MessagesFormat extends Format
         } elseif (!$capture) {
             return;
         } elseif ($type === 'content_block_start' && is_array($event['content_block'] ?? null)) {
-            $this->blocks[$index] = $event['content_block'];
+            $this->blocks[$index] = (array) self::bounded($event['content_block']);
         } elseif ($type === 'content_block_delta' && isset($this->blocks[$index])) {
             $delta = is_array($event['delta'] ?? null) ? $event['delta'] : [];
             self::append($this->blocks[$index]['text'], $delta['text'] ?? null);
@@ -104,7 +104,7 @@ final class MessagesFormat extends Format
         $content = [];
         foreach ($this->blocks as $index => $block) {
             if (!empty($this->json[$index])) {
-                $block['input'] = $this->json[$index];
+                $block['input'] = self::arguments($this->json[$index]);
             }
             $content[] = $block;
         }

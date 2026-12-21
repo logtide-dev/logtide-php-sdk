@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LogTide\Ai\Format;
 
 use LogTide\Ai\AiCall;
+use LogTide\Ai\Content;
 
 /**
  * How one provider endpoint says what was asked and answered. An instance serves one call: it
@@ -14,6 +15,9 @@ use LogTide\Ai\AiCall;
  */
 abstract class Format
 {
+    /** Bytes of each block of a streamed answer that are kept, well over what is exported. */
+    private const MAX_BLOCK = 32768;
+
     /** @var array<string, mixed> what a stream has said so far */
     protected array $data = [];
 
@@ -65,8 +69,30 @@ abstract class Format
 
     protected static function append(mixed &$target, mixed $delta): void
     {
-        if (is_string($delta)) {
-            $target = (is_string($target) ? $target : '') . $delta;
+        $text = is_string($target) ? $target : '';
+        if (is_string($delta) && !str_ends_with($text, Content::CUT)) {
+            $target = Content::clamp($text . $delta, self::MAX_BLOCK);
         }
+    }
+
+    /**
+     * The tool input a stream sent in pieces. Cut or cut off, it is no longer JSON, and what cannot
+     * be parsed cannot be cleared of files and links: it is not kept.
+     */
+    protected static function arguments(string $json): string
+    {
+        json_decode($json);
+
+        return $json === '' || json_last_error() === JSON_ERROR_NONE ? $json : '[truncated]';
+    }
+
+    /** A whole value a stream sent at once, with its strings cut to the size of a block. */
+    protected static function bounded(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return Content::clamp($value, self::MAX_BLOCK);
+        }
+
+        return is_array($value) ? array_map(self::bounded(...), $value) : $value;
     }
 }
