@@ -244,7 +244,7 @@ $openai = \LogTide\wrapOpenAI(\OpenAI::client(getenv('OPENAI_API_KEY')));
 });
 ```
 
-The wrapped client is a copy that behaves like the original, which is left as it was: same results, errors and streams. Without `\LogTide\init()` it records nothing. Install the client you use, the SDK requires neither:
+The wrapped client is a copy that behaves like the original, which is left as it was: same results, errors and streams. Without `\LogTide\init()` it records nothing. Wrap after `init()`: a client wrapped before it keeps all its classes, but its tool runners and threads then take the conversation and parent span of where they run. Install the client you use, the SDK requires neither:
 
 | Client | Wrapper | Recorded |
 |--------|---------|----------|
@@ -304,7 +304,7 @@ new \Anthropic\Client(openTelemetry: false);   // or ANTHROPIC_OPEN_TELEMETRY=fa
 - A streamed call ends when the stream is read to the end, fails, is closed or is freed. After a `break` the span is exported when PHP frees the stream, which with the Anthropic client can take a garbage collection, and at the latest when the process ends. It carries what had been received, and ends at the time of the last data read.
 - A stream is read by the client in blocks, so an abandoned one can already have received more than your loop saw.
 - `toolRunner()` and `thread()` keep the conversation and parent span of the moment they were called. Tools that the runner runs are your code: record them with `startAiCall()`, and iterate the runner inside `withConversation()` if a tool calls a model itself.
-- On a wrapped `Anthropic\Client`, `$client->beta` and `$client->beta->messages` are stand-ins that implement the SDK's contracts, not its final service classes. A type hint on `Anthropic\Services\Beta\MessagesService` will not accept them. On the Foundry client the services stay as they are and a runner or thread takes the context it is run in.
+- On an `Anthropic\Client` wrapped after `init()`, `$client->beta` and `$client->beta->messages` are stand-ins that implement the SDK's contracts, not its final service classes. A type hint on `Anthropic\Services\Beta\MessagesService` will not accept them. On the Foundry client the services stay as they are and a runner or thread takes the context it is run in.
 - `withConversation()` covers the code that runs inside the callback. Fibers and Swoole coroutines do not see each other's ids. A fiber started inside another fiber's `withConversation()` does not inherit its id, a child coroutine does.
 - At most 1000 calls can be open at once, past that the oldest is dropped without being exported.
 - Not recorded: the legacy completions endpoint, Assistants, Realtime, batches, token counting and reading back a stored response.

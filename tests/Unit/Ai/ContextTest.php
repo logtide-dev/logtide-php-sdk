@@ -150,6 +150,15 @@ final class ContextTest extends AiTestCase
         $this->assertCount(0, $this->wire->bodies);
     }
 
+    public function testWrappedBeforeAnSdkKeepsTheServiceClasses(): void
+    {
+        LogtideSdk::reset();
+        $client = wrapAnthropic($this->anthropic());
+
+        $this->assertInstanceOf(\Anthropic\Services\BetaService::class, $client->beta);
+        $this->assertInstanceOf(\Anthropic\Services\Beta\MessagesService::class, $client->beta->messages);
+    }
+
     public function testAFailureOfTheHelperDoesNotReachTheCaller(): void
     {
         foreach (['startSpan', 'finishSpan'] as $broken) {

@@ -6,6 +6,7 @@ namespace LogTide\Ai\Anthropic;
 
 use Anthropic\Core\BaseClient;
 use LogTide\Ai\Recording;
+use LogTide\LogtideSdk;
 
 /**
  * Copies a client, and the services that hold it, so that the copy carries the recording
@@ -28,8 +29,9 @@ final class Wrapper
         $copy = self::copy($client, new Middleware($options));
 
         // The tool runner and the message threads send later, so the context is taken when they are
-        // made. Older releases without them keep their own beta service.
-        if (self::canStandIn()) {
+        // made. Older releases without them keep their own beta service, and so does a client wrapped
+        // without an SDK, which has nothing to record with and must keep its classes.
+        if (LogtideSdk::getCurrentHub()->getClient() !== null && self::canStandIn()) {
             try {
                 /** @var \Closure(): \Anthropic\Client $bound only an Anthropic\Client takes the stand-in */
                 $bound = static fn (): BaseClient => self::copy($client, new Middleware($options, Recording::capture($options)));
