@@ -144,13 +144,20 @@ final class Middleware implements \Anthropic\Middleware
     {
         try {
             $connection = $e instanceof ClientExceptionInterface;
-            $retries = (int) $request->getHeaderLine('X-Stainless-Retry-Count');
-            $allowed = $options->maxRetries ?? RequestOptions::DEFAULT_MAX_RETRIES;
-            if (($connection || $e instanceof RetryableException) && $options !== null && $retries < $allowed) {
+            // an error answer whose body failed to arrive still has its status
+            $response = $connection && method_exists($e, 'getResponse') ? $e->getResponse() : null;
+            $response = $response instanceof ResponseInterface ? $response : null;
+            $status = $response !== null
+                && !is_a($e, 'GuzzleHttp\\Exception\\BadResponseException')
+                && $response->getStatusCode() >= 400 ? $response->getStatusCode() : null;
+            if (($connection || $e instanceof RetryableException) && $this->retries($request, $options, $response, $status)) {
                 return;
             }
             unset($this->pending[$key]);
-            if ($connection) {
+            if ($response !== null && $status !== null) {
+                $type = APIStatusException::from($request, $response, body: [])::class;
+                $call->fail(AiCall::shortName($type), $status);
+            } elseif ($connection) {
                 $type = $e instanceof APITimeoutException ? 'APITimeoutException' : 'APIConnectionException';
                 $call->fail($type, null, $e->getMessage());
             } else {
@@ -159,5 +166,21 @@ final class Middleware implements \Anthropic\Middleware
             $call->end();
         } catch (\Throwable) {
         }
+    }
+
+    /** The client's own rule for trying again after an exception (BaseClient::shouldRetry). */
+    private function retries(
+        RequestInterface $request,
+        ?RequestOptions $options,
+        ?ResponseInterface $response,
+        ?int $status,
+    ): bool {
+        $told = $response?->getHeaderLine('x-should-retry');
+        $count = (int) $request->getHeaderLine('X-Stainless-Retry-Count');
+        if ($options === null || $told === 'false' || $count >= ($options->maxRetries ?? RequestOptions::DEFAULT_MAX_RETRIES)) {
+            return false;
+        }
+
+        return $status === null || $told === 'true' || in_array($status, [408, 409, 429], true) || $status >= 500;
     }
 }

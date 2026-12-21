@@ -302,6 +302,23 @@ final class CallsTest extends AiTestCase
         $this->assertArrayNotHasKey('http.response.status_code', $span['attrs']);
     }
 
+    public function testErrorWithACutBody(): void
+    {
+        $client = wrapAnthropic($this->anthropic(maxRetries: 2));
+        $this->provider->push('{"type":"err', 400, ['Content-Type' => 'application/json', 'Content-Length' => '500']);
+
+        try {
+            $client->messages->create(...self::ask());
+            $this->fail('expected an error');
+        } catch (\Anthropic\Core\Exceptions\BadRequestException) {
+        }
+
+        $this->assertCount(1, $this->provider->requests());
+        $span = $this->span();
+        $this->assertSame('BadRequestException', $span['attrs']['error.type']);
+        $this->assertSame(400, $span['attrs']['http.response.status_code']);
+    }
+
     public function testOpenAiConnectionFailure(): void
     {
         $this->openai();
