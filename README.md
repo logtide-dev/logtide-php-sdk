@@ -24,6 +24,7 @@
 - **BatchTransport** - automatic batching with retry logic and circuit breaker
 - **Distributed tracing** - W3C Trace Context (`traceparent`, `tracestate`) propagation, sampling once per trace
 - **OpenTelemetry preset** - one call to export the OpenTelemetry SDK's traces to LogTide
+- **AI calls** - calls to OpenAI, Claude and other models as spans, with tokens and conversations
 - **Monolog integration** - `LogtideHandler` and `BreadcrumbHandler`
 - **PSR-15 middleware** - generic HTTP request tracing
 - **Built-in integrations** - error/exception listeners, request and environment capture
@@ -221,6 +222,92 @@ span's ids. Call `$provider->shutdown()` when your process ends if it does not e
 
 `configureOpenTelemetry()` only sets up the OpenTelemetry side. It does not create the LogTide client, so call `\LogTide\init([...])`
 as well (the framework packages do that from their config); without a client the SDK's middleware and spans are no-ops.
+
+---
+
+## AI calls
+
+Record calls to language models as spans: model, tokens, errors and the conversation they belong to.
+
+```php
+\LogTide\init(['dsn' => getenv('LOGTIDE_DSN'), 'service' => 'support-bot']);
+
+$anthropic = \LogTide\wrapAnthropic(new \Anthropic\Client());
+$openai = \LogTide\wrapOpenAI(\OpenAI::client(getenv('OPENAI_API_KEY')));
+
+\LogTide\withConversation($ticketId, function () use ($anthropic) {
+    $message = $anthropic->messages->create(
+        maxTokens: 1024,
+        model: 'claude-sonnet-4-5',
+        messages: [['role' => 'user', 'content' => 'Where is my order?']],
+    );
+});
+```
+
+The wrapped client is a copy that behaves like the original, which is left as it was: same results, errors and streams. Without `\LogTide\init()` it records nothing. Install the client you use, the SDK requires neither:
+
+| Client | Wrapper | Recorded |
+|--------|---------|----------|
+| [`anthropic-ai/sdk`](https://packagist.org/packages/anthropic-ai/sdk) `^1.23` (official) | `wrapAnthropic()` | `messages` and `beta->messages`: `create`, `createStream`, `raw`, `toolRunner`, `thread` |
+| [`openai-php/client`](https://packagist.org/packages/openai-php/client) `^0.22` (community, PHP 8.2+) | `wrapOpenAI()` | `chat()`, `responses()` (both also streamed) and `embeddings()` |
+
+`wrapOpenAI()` also covers the facade of `openai-php/laravel` if you bind the wrapped client in its place.
+
+### Options
+
+```php
+\LogTide\wrapOpenAI($client, [
+    'capture_content' => false,   // default: no prompts, answers, tool arguments or error messages
+    'conversation_id' => 'abc',   // for every call of this client, withConversation() wins over it
+    'provider' => 'groq',         // for compatible providers
+    'scope' => $scope,            // parent span, when it is not the current one
+]);
+```
+
+With `capture_content` the messages, system instructions and answers are recorded, at most 10240 characters each, oldest messages dropped first. Images and files are replaced by their type and size and their links are left out. Links written in ordinary text stay. Embedding input is never recorded.
+
+`gen_ai.usage.input_tokens` is always all input tokens, cached ones included. To get token counts on OpenAI chat streams pass `'stream_options' => ['include_usage' => true]`, the SDK never adds it for you.
+
+### Other providers and tools
+
+```php
+$call = \LogTide\startAiCall(['provider' => 'mistral', 'model' => 'mistral-large-latest']);
+try {
+    $answer = askMistral($question);
+    $call->recordResponse(model: $answer->model, id: $answer->id, finishReasons: ['stop']);
+    $call->recordUsage(inputTokens: $answer->promptTokens, outputTokens: $answer->completionTokens);
+} catch (\Throwable $e) {
+    $call->recordError($e);
+    throw $e;
+} finally {
+    $call->end();
+}
+
+// a tool your code runs for the model
+$tool = \LogTide\startAiCall(['operation' => 'execute_tool', 'tool_name' => 'get_order']);
+getOrder($id);
+$tool->end();
+```
+
+With `capture_content` in that array you can also pass `input_messages`, `system_instructions` and `tool_arguments`, and give `outputMessages` or `toolResult` to `recordResponse()`.
+
+### The Anthropic client's own tracing
+
+`anthropic-ai/sdk` creates OpenTelemetry spans of its own when a tracer provider is registered, for example by `\LogTide\configureOpenTelemetry()`. To count each call once, turn them off on the client you wrap:
+
+```php
+new \Anthropic\Client(openTelemetry: false);   // or ANTHROPIC_OPEN_TELEMETRY=false
+```
+
+### Good to know
+
+- A streamed call ends when the stream is read to the end, fails, is closed or is freed. After a `break` the span ends when the stream variable goes out of scope, at the latest when the process ends.
+- A stream is read by the client in blocks, so an abandoned one can already have received more than your loop saw.
+- `toolRunner()` and `thread()` keep the conversation and parent span of the moment they were called. Tools that the runner runs are your code: record them with `startAiCall()`, and iterate the runner inside `withConversation()` if a tool calls a model itself.
+- On a wrapped `Anthropic\Client`, `$client->beta` and `$client->beta->messages` are stand-ins that implement the SDK's contracts, not its final service classes. A type hint on `Anthropic\Services\Beta\MessagesService` will not accept them. On the Foundry client the services stay as they are and a runner or thread takes the context it is run in.
+- `withConversation()` covers the code that runs inside the callback. Fibers and Swoole coroutines do not see each other's ids. A fiber started inside another fiber's `withConversation()` does not inherit its id, a child coroutine does.
+- At most 1000 calls can be open at once, past that the oldest is dropped without being exported.
+- Not recorded: the legacy completions endpoint, Assistants, Realtime, batches, token counting and reading back a stored response.
 
 ---
 
