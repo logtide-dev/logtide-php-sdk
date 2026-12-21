@@ -174,9 +174,10 @@ final class Content
 
     /**
      * Content written by hand, or returned by a tool, may still carry file bytes or links to files
-     * at any depth. A URL written inside ordinary text stays.
+     * at any depth. Whatever is nested in a file part belongs to the file. A URL written inside
+     * ordinary text stays.
      */
-    private static function scrub(mixed $value, int $depth = 0): mixed
+    private static function scrub(mixed $value, int $depth = 0, bool $insideFile = false): mixed
     {
         if ($depth > self::MAX_DEPTH) {
             return '[truncated]';
@@ -185,12 +186,12 @@ final class Content
             return str_starts_with($value, 'data:') && str_contains($value, ';base64,') ? self::link('file', $value) : $value;
         }
         if ($value instanceof \JsonSerializable) {
-            return self::scrub($value->jsonSerialize(), $depth + 1);
+            return self::scrub($value->jsonSerialize(), $depth + 1, $insideFile);
         }
         if (is_object($value)) {
             $properties = get_object_vars($value);
             // an empty object stays an object
-            return $properties === [] ? new \stdClass() : self::scrub($properties, $depth + 1);
+            return $properties === [] ? new \stdClass() : self::scrub($properties, $depth + 1, $insideFile);
         }
         if (!is_array($value)) {
             return $value;
@@ -198,7 +199,7 @@ final class Content
 
         $type = is_string($value['type'] ?? null) ? $value['type'] : null;
         $mime = $value['mime_type'] ?? $value['media_type'] ?? $value['mimeType'] ?? $value['mediaType'] ?? null;
-        $isFile = ($type !== null && in_array($type, self::FILE_TYPES, true)) || $mime !== null;
+        $isFile = $insideFile || ($type !== null && in_array($type, self::FILE_TYPES, true)) || $mime !== null;
         if ($type === 'base64' || ($type === 'blob' && isset($value['content']))) {
             $modality = is_string($value['modality'] ?? null) ? $value['modality'] : 'file';
 
@@ -207,12 +208,12 @@ final class Content
 
         $result = [];
         foreach ($value as $key => $item) {
-            if (($key === 'b64_json' || $key === 'file_data' || ($isFile && $key === 'data')) && is_string($item)) {
+            if (($key === 'b64_json' || $key === 'file_data' || ($isFile && ($key === 'data' || $key === 'blob'))) && is_string($item)) {
                 $result['size'] = self::blob('file', null, $item)['size'] ?? 0;
                 continue;
             }
             $isLink = $key === 'file_url' || $key === 'image_url'
-                || ($isFile && ($key === 'url' || $key === 'uri' || $key === 'source'));
+                || ($isFile && in_array($key, ['url', 'uri', 'href', 'source'], true));
             if ($isLink && is_string($item)) {
                 if (str_starts_with($item, 'data:')) {
                     $result[$key] = self::link('file', $item);
@@ -224,7 +225,7 @@ final class Content
                 $result[$key] = self::link('image', ((array) $item)['url'] ?? null);
                 continue;
             }
-            $result[$key] = self::scrub($item, $depth + 1);
+            $result[$key] = self::scrub($item, $depth + 1, $isFile);
         }
 
         return $result;

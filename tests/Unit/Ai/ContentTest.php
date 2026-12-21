@@ -142,6 +142,24 @@ final class ContentTest extends AiTestCase
         $this->assertStringContainsString('{"type":"blob","modality":"image","mime_type":"image/png","size":220}', $input);
     }
 
+    public function testLinksNestedInsideAFileArePartOfIt(): void
+    {
+        $bytes = base64_encode(str_repeat('secretbytes', 20));
+        $results = [
+            ['type' => 'resource', 'resource' => ['uri' => 'https://private.example/a.pdf', 'text' => 'body text']],
+            ['type' => 'resource', 'resource' => ['uri' => 'https://private.example/b', 'blob' => $bytes]],
+            ['type' => 'file', 'file' => ['url' => 'https://private.example/c.pdf']],
+            ['type' => 'file', 'file' => ['meta' => ['href' => 'https://private.example/d']]],
+        ];
+        $call = startAiCall(['operation' => 'execute_tool', 'tool_name' => 'f', 'capture_content' => true]);
+        $call->recordResponse(toolResult: $results);
+        $call->end();
+
+        $this->assertStringNotContainsString('private.example', $this->exported());
+        $this->assertStringNotContainsString(substr($bytes, 0, 24), $this->exported());
+        $this->assertStringContainsString('body text', $this->exported());
+    }
+
     public function testLinksWrittenInTextStay(): void
     {
         $client = wrapOpenAI($this->openai(), ['capture_content' => true]);
