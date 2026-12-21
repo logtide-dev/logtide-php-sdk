@@ -244,7 +244,7 @@ $openai = \LogTide\wrapOpenAI(\OpenAI::client(getenv('OPENAI_API_KEY')));
 });
 ```
 
-The wrapped client is a copy that behaves like the original, which is left as it was: same results, errors and streams. Without `\LogTide\init()` it records nothing. Wrap after `init()`: a client wrapped before it keeps all its classes, but its tool runners and threads then take the conversation and parent span of where they run. Install the client you use, the SDK requires neither:
+The wrapped client is a copy that behaves like the original, which is left as it was: same results, errors and streams. Without `\LogTide\init()` it records nothing. Wrap after `init()`: a client wrapped before it keeps all its classes, but its tool runners then take the conversation and parent span of where they run. Install the client you use, the SDK requires neither:
 
 | Client | Wrapper | Recorded |
 |--------|---------|----------|
@@ -261,10 +261,11 @@ The wrapped client is a copy that behaves like the original, which is left as it
     'conversation_id' => 'abc',   // for every call of this client, withConversation() wins over it
     'provider' => 'groq',         // for compatible providers
     'scope' => $scope,            // parent span, when it is not the current one
+    'keep_client_telemetry' => false, // Anthropic only, see below
 ]);
 ```
 
-With `capture_content` the messages, system instructions and answers are recorded, at most 10240 characters each, oldest messages dropped first. Images and files are replaced by their type and size and their links are left out. Links written in ordinary text stay. Embedding input is never recorded.
+With `capture_content` the messages, system instructions and answers are recorded, at most 10240 characters each, oldest messages dropped first. Images and files are replaced by their type and size and their links are left out. Links written in ordinary text stay. Embedding input is never recorded, nor are the error messages of embedding calls. Files embedded in MCP tool results are treated like any other file.
 
 `gen_ai.usage.input_tokens` is always all input tokens, cached ones included. To get token counts on OpenAI chat streams pass `'stream_options' => ['include_usage' => true]`, the SDK never adds it for you.
 
@@ -293,18 +294,18 @@ With `capture_content` in that array you can also pass `input_messages`, `system
 
 ### The Anthropic client's own tracing
 
-`anthropic-ai/sdk` creates OpenTelemetry spans of its own when a tracer provider is registered, for example by `\LogTide\configureOpenTelemetry()`. To count each call once, turn them off on the client you wrap:
+`anthropic-ai/sdk` creates OpenTelemetry spans of its own when a tracer provider is registered, for example by `\LogTide\configureOpenTelemetry()`. So that each call is counted once, the wrapped copy has them turned off; the client you passed in is not changed. To keep them as well:
 
 ```php
-new \Anthropic\Client(openTelemetry: false);   // or ANTHROPIC_OPEN_TELEMETRY=false
+\LogTide\wrapAnthropic($client, ['keep_client_telemetry' => true]);
 ```
 
 ### Good to know
 
 - A streamed call ends when the stream is read to the end, fails, is closed or is freed. After a `break` the span is exported when PHP frees the stream, which with the Anthropic client can take a garbage collection, and at the latest when the process ends. It carries what had been received, and ends at the time of the last data read.
 - A stream is read by the client in blocks, so an abandoned one can already have received more than your loop saw.
-- `toolRunner()` and `thread()` keep the conversation and parent span of the moment they were called. Tools that the runner runs are your code: record them with `startAiCall()`, and iterate the runner inside `withConversation()` if a tool calls a model itself.
-- On an `Anthropic\Client` wrapped after `init()`, `$client->beta` and `$client->beta->messages` are stand-ins that implement the SDK's contracts, not its final service classes. A type hint on `Anthropic\Services\Beta\MessagesService` will not accept them. On the Foundry client the services stay as they are and a runner or thread takes the context it is run in.
+- `toolRunner()` keeps the conversation and parent span of the moment it was called. A message thread is an object you keep, so each `send()` and `sendStream()` takes those of the moment it runs, and so does a runner made from a thread. Tools that the runner runs are your code: record them with `startAiCall()`, and iterate the runner inside `withConversation()` if a tool calls a model itself.
+- On an `Anthropic\Client` wrapped after `init()`, `$client->beta` and `$client->beta->messages` are stand-ins that implement the SDK's contracts, not its final service classes. A type hint on `Anthropic\Services\Beta\MessagesService` will not accept them. On the Foundry client the services stay as they are and a runner takes the context it is run in.
 - `withConversation()` covers the code that runs inside the callback. Fibers and Swoole coroutines do not see each other's ids. A fiber started inside another fiber's `withConversation()` does not inherit its id, a child coroutine does.
 - At most 1000 calls can be open at once, past that the oldest is dropped without being exported.
 - Not recorded: the legacy completions endpoint, Assistants, Realtime, batches, token counting and reading back a stored response.
