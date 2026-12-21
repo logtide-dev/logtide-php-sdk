@@ -26,9 +26,13 @@
     "phpunit/phpunit": "^10.5",
     "guzzlehttp/guzzle": "^7.8",
     "monolog/monolog": "^3.0",
-    "slim/psr7": "^1.6"
+    "slim/psr7": "^1.6",
+    "anthropic-ai/sdk": "^1.23",
+    "openai-php/client": "^0.22.0"
   },
   "suggest": {
+    "anthropic-ai/sdk": "Record Claude calls with \\LogTide\\wrapAnthropic() (^1.23)",
+    "openai-php/client": "Record OpenAI calls with \\LogTide\\wrapOpenAI() (^0.22, needs PHP 8.2)",
     "guzzlehttp/guzzle": "Required for GuzzleHttpClient transport (^7.8)",
     "monolog/monolog": "Required for Monolog handlers (^3.0)",
     "open-telemetry/api": "Required for the OpenTelemetry preset, \\LogTide\\configureOpenTelemetry() (^1.13)",
