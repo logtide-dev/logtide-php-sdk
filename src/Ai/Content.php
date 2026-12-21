@@ -228,6 +228,7 @@ final class Content
             $result[$key] = self::scrub($item, $depth + 1, $isFile);
         }
 
-        return $result;
+        // an object emptied of its links is still an object
+        return $result === [] && $value !== [] ? new \stdClass() : $result;
     }
 }

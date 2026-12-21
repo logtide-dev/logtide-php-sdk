@@ -158,6 +158,8 @@ final class ContentTest extends AiTestCase
         $this->assertStringNotContainsString('private.example', $this->exported());
         $this->assertStringNotContainsString(substr($bytes, 0, 24), $this->exported());
         $this->assertStringContainsString('body text', $this->exported());
+        // an object with nothing left in it is still an object
+        $this->assertStringContainsString('"file":{}', $this->span()['attrs']['gen_ai.tool.call.result']);
     }
 
     public function testAStreamKeepsABoundedAmountOfContent(): void
