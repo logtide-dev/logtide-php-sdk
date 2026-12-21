@@ -13,8 +13,8 @@ use OpenTelemetry\SDK\Trace\TracerProvider;
 use function LogTide\wrapAnthropic;
 
 /**
- * anthropic-ai/sdk has spans of its own when an OpenTelemetry tracer provider is registered.
- * `openTelemetry: false` on the client turns them off, so the call is counted once.
+ * anthropic-ai/sdk has spans of its own when an OpenTelemetry tracer provider is registered. The
+ * wrapped copy turns them off, so a call is counted once, unless keep_client_telemetry is set.
  */
 final class OwnTracingTest extends AiTestCase
 {
@@ -26,14 +26,17 @@ final class OwnTracingTest extends AiTestCase
         $this->provider = FakeProvider::start();
     }
 
-    /** @return array<string, array{0: bool, 1: int}> */
+    /** @return array<string, array{0: array<string, mixed>, 1: int}> */
     public static function settings(): array
     {
-        return ['their spans off' => [false, 0], 'their spans on' => [true, 1]];
+        return ['default' => [[], 0], 'kept' => [['keep_client_telemetry' => true], 1]];
     }
 
-    /** @dataProvider settings */
-    public function testTheClientsOwnSpans(bool $on, int $theirs): void
+    /**
+     * @dataProvider settings
+     * @param array<string, mixed> $options
+     */
+    public function testTheClientsOwnSpans(array $options, int $theirs): void
     {
         if (!class_exists(TracerProvider::class) || !class_exists(\Anthropic\Client::class)) {
             $this->markTestSkipped('needs anthropic-ai/sdk and the OpenTelemetry SDK');
@@ -43,21 +46,25 @@ final class OwnTracingTest extends AiTestCase
         $scope = Configurator::create()->withTracerProvider($tracerProvider)->activate();
         $parent = $this->hub->startSpan('request');
         try {
-            $client = wrapAnthropic(new \Anthropic\Client(
-                apiKey: 'k',
-                baseUrl: $this->provider->url,
-                openTelemetry: $on ? null : false,
-            ));
+            $original = new \Anthropic\Client(apiKey: 'k', baseUrl: $this->provider->url);
+            $client = wrapAnthropic($original, $options);
             $this->provider->json(self::messageBody());
 
             $client->messages->create(...self::ask());
+            $client->beta->messages->create(...self::ask());
+            $fromWrapped = count($exporter->getSpans());
+            $original->messages->create(...self::ask());
+            $fromOriginal = count($exporter->getSpans()) - $fromWrapped;
         } finally {
             $scope->detach();
             Globals::reset();
         }
 
-        // their span is current while the request leaves: ours must not hang from it
-        $this->assertSame($parent->getSpanId(), $this->span()['parentSpanId']);
-        $this->assertCount($theirs, $exporter->getSpans());
+        $spans = $this->spans();
+        $this->assertCount(2, $spans);
+        // a span of theirs that is current while the request leaves is not our parent
+        $this->assertSame($parent->getSpanId(), $spans[0]['parentSpanId']);
+        $this->assertSame(2 * $theirs, $fromWrapped);
+        $this->assertSame(1, $fromOriginal, 'the original client is not changed');
     }
 }

@@ -26,7 +26,9 @@ final class Wrapper
     /** @param array<string, mixed> $options */
     public static function wrap(BaseClient $client, array $options): BaseClient
     {
-        $copy = self::copy($client, new Middleware($options));
+        // with an SDK to record the calls, the client's own spans would count each of them twice
+        $quiet = LogtideSdk::getCurrentHub()->getClient() !== null && ($options['keep_client_telemetry'] ?? false) !== true;
+        $copy = self::copy($client, new Middleware($options), $quiet);
 
         // The tool runner and the message threads send later, so the context is taken when they are
         // made. Older releases without them keep their own beta service, and so does a client wrapped
@@ -34,7 +36,11 @@ final class Wrapper
         if (LogtideSdk::getCurrentHub()->getClient() !== null && self::canStandIn()) {
             try {
                 /** @var \Closure(): \Anthropic\Client $bound only an Anthropic\Client takes the stand-in */
-                $bound = static fn (): BaseClient => self::copy($client, new Middleware($options, Recording::capture($options)));
+                $bound = static fn (): BaseClient => self::copy(
+                    $client,
+                    new Middleware($options, Recording::capture($options)),
+                    $quiet,
+                );
                 $property = new \ReflectionProperty($copy, 'beta');
                 $property->setValue($copy, new Beta($property->getValue($copy), $bound));
             } catch (\Throwable) {
@@ -54,17 +60,17 @@ final class Wrapper
             && array_diff(get_class_methods(\Anthropic\ServiceContracts\Beta\MessagesContract::class), self::BETA_METHODS) === [];
     }
 
-    private static function copy(BaseClient $client, Middleware $middleware): BaseClient
+    private static function copy(BaseClient $client, Middleware $middleware, bool $quiet): BaseClient
     {
         /** @var \SplObjectStorage<object, object> $copies */
         $copies = new \SplObjectStorage();
 
         /** @var BaseClient */
-        return self::rebind($client, $middleware, $copies);
+        return self::rebind($client, $middleware, $quiet, $copies);
     }
 
     /** @param \SplObjectStorage<object, object> $copies */
-    private static function rebind(object $object, Middleware $middleware, \SplObjectStorage $copies): object
+    private static function rebind(object $object, Middleware $middleware, bool $quiet, \SplObjectStorage $copies): object
     {
         if ($object instanceof Beta) {
             $object = $object->inner;
@@ -82,7 +88,7 @@ final class Wrapper
                 }
                 $value = $property->getValue($copy);
                 if (is_object($value) && self::holdsAClient($value)) {
-                    $property->setValue($copy, self::rebind($value, $middleware, $copies));
+                    $property->setValue($copy, self::rebind($value, $middleware, $quiet, $copies));
                 }
             }
         }
@@ -92,6 +98,10 @@ final class Wrapper
             $options = $property->getValue($copy);
             $others = array_filter($options->middleware ?? [], static fn (mixed $m): bool => !$m instanceof Middleware);
             $property->setValue($copy, $options->withMiddleware([$middleware, ...array_values($others)]));
+            // there is no public switch on a client that exists; releases without spans of their own lack this
+            if ($quiet && property_exists(BaseClient::class, 'traces')) {
+                (new \ReflectionProperty(BaseClient::class, 'traces'))->setValue($copy, false);
+            }
         }
 
         return $copy;

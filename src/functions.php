@@ -183,7 +183,8 @@ function wrapOpenAI(object $client, array $options = []): object
  * Returns a copy of an anthropic-ai/sdk client (`Anthropic\Client` or a platform one) that records its message calls, plain
  * and beta, as spans. Anything else is returned as it is. The original is not modified.
  *
- * Options: capture_content (default false), conversation_id, provider, scope.
+ * Options: capture_content (default false), conversation_id, provider, scope, and
+ * keep_client_telemetry (default false): the client's own OpenTelemetry spans stay on in the copy.
  *
  * @template T of object
  * @param T $client
