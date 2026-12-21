@@ -187,6 +187,33 @@ final class StreamsTest extends AiTestCase
         $this->assertLessThan(300e6, $span['endTimeUnixNano'] - $span['startTimeUnixNano']);
     }
 
+    /** @dataProvider providers */
+    public function testClosingTheSdkEndsWhatIsStillOpen(string $provider): void
+    {
+        $stream = $this->leftStream($provider);
+        usleep(400000);
+
+        \LogTide\LogtideSdk::reset();
+
+        $span = $this->span();
+        $this->assertNotNull($stream);
+        $this->assertArrayHasKey('gen_ai.response.id', $span['attrs']);
+        $this->assertLessThan(300e6, $span['endTimeUnixNano'] - $span['startTimeUnixNano']);
+    }
+
+    public function testAStreamNeverReadEndsWhenTheAnswerCame(): void
+    {
+        $client = wrapAnthropic($this->anthropic());
+        $this->provider->sse(self::messageEvents());
+
+        $stream = $client->messages->createStream(...self::ask());
+        usleep(400000);
+        \LogTide\Ai\AiCall::endAll();
+
+        $this->assertNotNull($stream);
+        $this->assertLessThan(300e6, $this->span()['endTimeUnixNano'] - $this->span()['startTimeUnixNano']);
+    }
+
     public function testStreamFailingMidway(): void
     {
         $anthropic = wrapAnthropic($this->anthropic());

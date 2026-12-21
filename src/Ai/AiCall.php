@@ -64,7 +64,8 @@ final class AiCall
             $operation = self::text($info['operation'] ?? null) ?? 'chat';
             $isTool = $operation === 'execute_tool';
             $subject = self::text($info[$isTool ? 'tool_name' : 'model'] ?? null);
-            $capture = ($info['capture_content'] ?? false) === true;
+            // embedding input is never recorded, not even quoted back by an error message or a stack trace
+            $capture = ($info['capture_content'] ?? false) === true && $operation !== 'embeddings';
 
             $attributes = array_filter([
                 'gen_ai.operation.name' => $operation,
@@ -271,17 +272,32 @@ final class AiCall
         }
     }
 
+    /**
+     * Ends what is still open, with what it has received: all of it, or one SDK client's.
+     *
+     * @internal
+     */
+    public static function endOpen(?ClientInterface $client = null): void
+    {
+        foreach (self::$open as $reference) {
+            $call = $reference->get();
+            if ($call === null || ($client !== null && $call->client !== $client)) {
+                continue;
+            }
+            try {
+                // a stream the caller left but PHP has not freed: keep what it received
+                $call->recorder?->get()?->finalise();
+                $call->end();
+            } catch (\Throwable) {
+            }
+        }
+    }
+
     /** @internal ends what is still open when the process ends, and sends it */
     public static function endAll(): void
     {
         try {
-            foreach (self::$open as $reference) {
-                $call = $reference->get();
-                // a stream the caller left but PHP has not freed: keep what it received
-                $call?->recorder?->get()?->finalise();
-                $call?->end();
-            }
-            self::$open = [];
+            self::endOpen();
             LogtideSdk::getCurrentHub()->flush();
         } catch (\Throwable) {
         }

@@ -164,6 +164,10 @@ final class Client implements ClientInterface
         if ($this->closed) {
             return;
         }
+        // AI calls still being answered are exported with what they have received
+        if (class_exists(Ai\AiCall::class, false)) {
+            Ai\AiCall::endOpen($this);
+        }
         $this->closed = true;
         $this->transport->close();
     }

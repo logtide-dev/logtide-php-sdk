@@ -20,6 +20,8 @@ abstract class Recorder
 
     public function __construct(protected readonly AiCall $call)
     {
+        // the answer has just arrived: a body nobody reads ends here
+        $this->lastReadAt = microtime(true);
         $call->watch($this);
     }
 
