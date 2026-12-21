@@ -173,6 +173,27 @@ final class Content
     }
 
     /**
+     * A resource embedded in an MCP tool result is a file, its text included.
+     *
+     * @param array<array-key, mixed> $resource
+     * @return array<string, mixed>
+     */
+    private static function resource(array $resource): array
+    {
+        $mime = $resource['mimeType'] ?? $resource['mime_type'] ?? null;
+        if (is_string($resource['blob'] ?? null)) {
+            return self::blob('file', $mime, $resource['blob']);
+        }
+        if (!is_string($resource['text'] ?? null)) {
+            return ['type' => 'uri', 'modality' => 'file'];
+        }
+
+        return ['type' => 'blob', 'modality' => 'file']
+            + (is_string($mime) ? ['mime_type' => $mime] : [])
+            + ['size' => strlen($resource['text'])];
+    }
+
+    /**
      * Content written by hand, or returned by a tool, may still carry file bytes or links to files
      * at any depth. Whatever is nested in a file part belongs to the file. A URL written inside
      * ordinary text stays.
@@ -186,7 +207,14 @@ final class Content
             return str_starts_with($value, 'data:') && str_contains($value, ';base64,') ? self::link('file', $value) : $value;
         }
         if ($value instanceof \JsonSerializable) {
-            return self::scrub($value->jsonSerialize(), $depth + 1, $insideFile);
+            // one value that cannot be read is dropped alone
+            try {
+                $value = $value->jsonSerialize();
+            } catch (\Throwable) {
+                return '[unreadable]';
+            }
+
+            return self::scrub($value, $depth + 1, $insideFile);
         }
         if (is_object($value)) {
             $properties = get_object_vars($value);
@@ -204,6 +232,12 @@ final class Content
             $modality = is_string($value['modality'] ?? null) ? $value['modality'] : 'file';
 
             return self::blob($modality, $mime, $value['data'] ?? $value['content'] ?? null);
+        }
+
+        if ($type === 'resource') {
+            return self::resource(is_array($value['resource'] ?? null) || is_object($value['resource'] ?? null)
+                ? (array) $value['resource']
+                : $value);
         }
 
         $result = [];

@@ -157,9 +157,85 @@ final class ContentTest extends AiTestCase
 
         $this->assertStringNotContainsString('private.example', $this->exported());
         $this->assertStringNotContainsString(substr($bytes, 0, 24), $this->exported());
-        $this->assertStringContainsString('body text', $this->exported());
+        // an embedded resource is a file: its text goes too
+        $this->assertStringNotContainsString('body text', $this->exported());
+        $this->assertStringContainsString('"type":"blob","modality":"file","size":9', $this->span()['attrs']['gen_ai.tool.call.result']);
         // an object with nothing left in it is still an object
         $this->assertStringContainsString('"file":{}', $this->span()['attrs']['gen_ai.tool.call.result']);
+    }
+
+    public function testEmbeddingInputNeverComesBackThroughAnError(): void
+    {
+        $client = wrapOpenAI($this->openai(), ['capture_content' => true]);
+        $this->provider->json(self::errorBody('cannot embed ' . self::MARKER), 400);
+        try {
+            $client->embeddings()->create(['model' => 'text-embedding-3-small', 'input' => self::MARKER]);
+            $this->fail('expected an error');
+        } catch (\OpenAI\Exceptions\ErrorException) {
+        }
+        $call = startAiCall(['operation' => 'embeddings', 'capture_content' => true]);
+        $call->recordError(new \RuntimeException(self::MARKER));
+        $call->end();
+
+        $this->assertCount(2, $this->spans());
+        $this->assertStringNotContainsString(self::MARKER, $this->exported());
+    }
+
+    public function testAnUnusualValueDropsNothingElse(): void
+    {
+        $list = ['not', 'a string'];
+        $openai = wrapOpenAI($this->openai(), ['capture_content' => true]);
+        $this->provider->json(self::chatBody(['content' => 'good answer']));
+        $openai->chat()->create(['model' => 'gpt-4o', 'messages' => [
+            ['role' => $list, 'content' => 'kept one'],
+            ['role' => 'user', 'content' => [
+                ['type' => $list, 'text' => 'x'],
+                ['type' => 'text', 'text' => $list],
+                ['type' => 'refusal', 'refusal' => $list],
+                ['type' => 'image_url', 'image_url' => $list],
+                ['type' => 'input_audio', 'input_audio' => ['format' => $list, 'data' => $list]],
+                ['type' => 'file', 'file' => $list],
+                ['type' => 'text', 'text' => 'kept two'],
+            ]],
+            ['role' => 'assistant', 'content' => 'kept three', 'audio' => 'x', 'function_call' => 'x',
+                'tool_calls' => [['function' => 'x'], ['id' => $list, 'function' => ['name' => $list, 'arguments' => $list]]]],
+        ]]);
+
+        $anthropic = wrapAnthropic($this->anthropic(), ['capture_content' => true]);
+        $this->provider->reset();
+        $this->provider->json(self::messageBody([['type' => 'text', 'text' => 'good answer']]));
+        $anthropic->messages->create(maxTokens: 10, model: 'claude', messages: [['role' => 'user', 'content' => [
+            ['type' => 'text', 'text' => $list],
+            ['type' => $list],
+            ['type' => 'thinking', 'thinking' => $list],
+            ['type' => 'image', 'source' => ['type' => $list, 'media_type' => $list, 'data' => $list]],
+            ['type' => 'document', 'source' => ['type' => 'text', 'media_type' => $list, 'data' => $list]],
+            ['type' => 'tool_result', 'tool_use_id' => $list, 'content' => [['type' => 'text', 'text' => $list]]],
+            ['type' => 'text', 'text' => 'kept four'],
+        ]]]);
+
+        $call = startAiCall(['model' => $list, 'tool_name' => $list, 'conversation_id' => $list, 'capture_content' => true,
+            'input_messages' => [['role' => 'user', 'parts' => [
+                ['type' => 'text', 'content' => 'kept five'],
+                ['type' => $list, 'modality' => $list, 'mime_type' => $list, 'data' => $list],
+                ['type' => 'blob', 'modality' => $list, 'content' => $list],
+                new class implements \JsonSerializable {
+                    public function jsonSerialize(): mixed
+                    {
+                        throw new \RuntimeException('cannot serialise');
+                    }
+                },
+            ]]]]);
+        $call->end();
+
+        [$first, $second, $third] = $this->spans();
+        foreach (['kept one', 'kept two', 'kept three'] as $text) {
+            $this->assertStringContainsString($text, $first['attrs']['gen_ai.input.messages']);
+        }
+        $this->assertStringContainsString('good answer', $first['attrs']['gen_ai.output.messages']);
+        $this->assertStringContainsString('kept four', $second['attrs']['gen_ai.input.messages']);
+        $this->assertStringContainsString('good answer', $second['attrs']['gen_ai.output.messages']);
+        $this->assertStringContainsString('kept five', $third['attrs']['gen_ai.input.messages']);
     }
 
     public function testAStreamKeepsABoundedAmountOfContent(): void
