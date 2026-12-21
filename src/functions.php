@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LogTide;
 
+use LogTide\Ai\AiCall;
 use LogTide\Breadcrumb\Breadcrumb;
 use LogTide\Enum\LogLevel;
 use LogTide\State\HubInterface;
@@ -142,4 +143,92 @@ function continueTrace(string $traceparent, ?string $tracestate = null): void
 function configureOpenTelemetry(array $config): object
 {
     return OpenTelemetry\Preset::configureTracing($config);
+}
+
+/**
+ * Returns a copy of an openai-php/client `OpenAI\Client` that records chat completions, responses
+ * and embeddings as spans. Anything else is returned as it is. The original is not modified.
+ *
+ * Options: capture_content (default false), conversation_id, provider, scope.
+ *
+ * @template T of object
+ * @param T $client
+ * @param array<string, mixed> $options
+ * @return T
+ */
+function wrapOpenAI(object $client, array $options = []): object
+{
+    if (!$client instanceof \OpenAI\Client) {
+        return $client;
+    }
+    // a release with a transporter method we do not know could not even load our transporter
+    $known = ['addHeader', 'requestObject', 'requestStringOrObject', 'requestContent', 'requestStream'];
+    if (array_diff(get_class_methods(\OpenAI\Contracts\TransporterContract::class), $known) !== []) {
+        return $client;
+    }
+    try {
+        $transporter = (new \ReflectionProperty(\OpenAI\Client::class, 'transporter'))->getValue($client);
+        $transporter = $transporter instanceof Ai\OpenAi\Transporter ? $transporter->inner : clone $transporter;
+
+        /** @var T $copy OpenAI\Client is final */
+        $copy = new \OpenAI\Client(new Ai\OpenAi\Transporter($transporter, $options));
+
+        return $copy;
+    } catch (\Throwable) {
+        return $client;
+    }
+}
+
+/**
+ * Returns a copy of an anthropic-ai/sdk client (`Anthropic\Client` or a platform one) that records its message calls, plain
+ * and beta, as spans. Anything else is returned as it is. The original is not modified.
+ *
+ * Options: capture_content (default false), conversation_id, provider, scope.
+ *
+ * @template T of object
+ * @param T $client
+ * @param array<string, mixed> $options
+ * @return T
+ */
+function wrapAnthropic(object $client, array $options = []): object
+{
+    // the base class, since not every official client (Foundry) extends Anthropic\Client
+    if (!$client instanceof \Anthropic\Core\BaseClient) {
+        return $client;
+    }
+    try {
+        /** @var T $copy a clone keeps the class */
+        $copy = Ai\Anthropic\Wrapper::wrap($client, $options);
+
+        return $copy;
+    } catch (\Throwable) {
+        return $client;
+    }
+}
+
+/**
+ * Records a model call made without a wrapped client, or a tool your code runs for the model.
+ *
+ * Info: operation (default chat; execute_tool for a tool), provider, model, conversation_id,
+ * tool_name, capture_content, and, recorded only with capture_content, tool_arguments,
+ * input_messages and system_instructions. scope makes the call a child of that scope's span.
+ *
+ * @param array<string, mixed> $info
+ */
+function startAiCall(array $info = []): AiCall
+{
+    return AiCall::start($info);
+}
+
+/**
+ * Runs the callback so that the AI calls made in it carry `$id` as their conversation id. Fibers
+ * and Swoole coroutines do not see each other's.
+ *
+ * @template T
+ * @param callable(): T $callback
+ * @return T
+ */
+function withConversation(string $id, callable $callback): mixed
+{
+    return Ai\Context::withConversation($id, $callback);
 }
