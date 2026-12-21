@@ -13,9 +13,9 @@ use Anthropic\Lib\Tools\BetaToolRunner;
 use Anthropic\ServiceContracts\Beta\MessagesContract;
 
 /**
- * `$client->beta->messages` of a wrapped client. Same methods and results; `thread()` and
- * `toolRunner()` are served by a copy of the client that remembers the conversation and parent
- * span of the moment they were called.
+ * `$client->beta->messages` of a wrapped client. Same methods and results; `toolRunner()` is served
+ * by a copy of the client that remembers the conversation and parent span of the moment it was
+ * called. A thread is an object the application keeps: each of its sends takes its own.
  */
 final class BetaMessages implements MessagesContract
 {
@@ -47,7 +47,7 @@ final class BetaMessages implements MessagesContract
 
     public function thread(mixed ...$params): BetaMessageThread
     {
-        return ($this->bound)()->beta->messages->thread(...$params);
+        return $this->inner->thread(...$params);
     }
 
     public function toolRunner(mixed ...$params): BetaToolRunner

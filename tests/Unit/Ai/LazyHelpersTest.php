@@ -115,10 +115,10 @@ final class LazyHelpersTest extends AiTestCase
         $thread = withConversation('a', fn () => $client->beta->messages->thread(...self::ask()));
         $this->assertInstanceOf(\Anthropic\Lib\Threads\BetaMessageThread::class, $thread);
 
-        $thread->send();
+        withConversation('a', fn () => $thread->send());
         $this->provider->reset();
         $this->provider->sse(self::messageEvents());
-        foreach (withConversation('other', fn () => $thread->sendStream(['role' => 'user', 'content' => 'more'])) as $event) {
+        foreach (withConversation('a', fn () => $thread->sendStream(['role' => 'user', 'content' => 'more'])) as $event) {
             $this->assertNotNull($event);
         }
 
@@ -139,7 +139,7 @@ final class LazyHelpersTest extends AiTestCase
 
         foreach (['send', 'sendStream'] as $method) {
             try {
-                $thread->{$method}();
+                withConversation('a', fn () => $thread->{$method}());
                 $this->fail('expected an error');
             } catch (\Anthropic\Core\Exceptions\APIStatusException) {
             }
@@ -156,8 +156,8 @@ final class LazyHelpersTest extends AiTestCase
         $client = wrapAnthropic($this->anthropic());
         $this->provider->json(self::messageBody());
 
-        $thread = withConversation('a', fn () => $client->beta->messages->thread(...self::ask()));
-        $thread->toolRunner()->runUntilDone();
+        $thread = $client->beta->messages->thread(...self::ask());
+        withConversation('a', fn () => $thread->toolRunner()->runUntilDone());
 
         $this->assertConversation('a', 1);
     }
@@ -184,6 +184,34 @@ final class LazyHelpersTest extends AiTestCase
         withConversation('a', fn () => $thread->send());
 
         $this->assertConversation('a', 1, $parent->getSpanId());
+    }
+
+    public function testAKeptThreadCarriesNothingIntoALaterRequest(): void
+    {
+        $client = wrapAnthropic($this->anthropic());
+        $this->provider->json(self::messageBody());
+
+        $first = $this->hub->startSpan('request');
+        $thread = withConversation('first', function () use ($client) {
+            $thread = $client->beta->messages->thread(...self::ask());
+            $thread->send();
+
+            return $thread;
+        });
+        $this->hub->finishSpan($first);
+
+        $second = $this->hub->startSpan('request');
+        withConversation('second', fn () => $thread->send(['role' => 'user', 'content' => 'again']));
+        $this->hub->finishSpan($second);
+        $thread->send(['role' => 'user', 'content' => 'and again']);
+
+        $calls = array_values(array_filter($this->spans(), static fn (array $s): bool => str_starts_with($s['name'], 'chat ')));
+        $this->assertSame(
+            ['first', 'second', null],
+            array_map(static fn (array $s) => $s['attrs']['gen_ai.conversation.id'] ?? null, $calls),
+        );
+        $this->assertSame($second->getSpanId(), $calls[1]['parentSpanId']);
+        $this->assertArrayNotHasKey('parentSpanId', $calls[2]);
     }
 
     public function testRawStreamParsedByTheCaller(): void
