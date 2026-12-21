@@ -7,8 +7,6 @@ namespace LogTide\Tests\Unit\Ai;
 /** Real clients pointed at the fake provider, and the provider's response bodies. */
 trait Providers
 {
-    protected const MARKER = 'ZZMARKER9731';
-
     protected function openai(): \OpenAI\Client
     {
         if (!class_exists(\OpenAI::class)) {

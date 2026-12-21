@@ -15,6 +15,8 @@ use PHPUnit\Framework\TestCase;
 
 abstract class AiTestCase extends TestCase
 {
+    protected const MARKER = 'ZZMARKER9731';
+
     /** Every byte the SDK would have sent. */
     protected object $wire;
 
