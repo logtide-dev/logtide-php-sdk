@@ -131,6 +131,12 @@ final class Tap implements StreamInterface
 
     public function getMetadata($key = null)
     {
+        // anthropic-ai/sdk reads a `http` stream a byte at a time, except Guzzle's chunked body, which
+        // it knows by class: behind the tap it must not look like any other `http` stream
+        if ($key === 'wrapper_type' && is_a($this->inner, 'GuzzleHttp\\Handler\\ChunkedBodyStream')) {
+            return null;
+        }
+
         return $this->inner->getMetadata($key);
     }
 
