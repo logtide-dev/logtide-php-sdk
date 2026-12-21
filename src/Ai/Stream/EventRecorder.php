@@ -27,7 +27,7 @@ final class EventRecorder extends Recorder
         parent::__construct($call);
     }
 
-    public function read(string $bytes): void
+    protected function consume(string $bytes): void
     {
         $this->length += strlen($bytes);
         $from = 0;

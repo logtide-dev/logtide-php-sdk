@@ -301,7 +301,7 @@ new \Anthropic\Client(openTelemetry: false);   // or ANTHROPIC_OPEN_TELEMETRY=fa
 
 ### Good to know
 
-- A streamed call ends when the stream is read to the end, fails, is closed or is freed. After a `break` the span ends when the stream variable goes out of scope, at the latest when the process ends.
+- A streamed call ends when the stream is read to the end, fails, is closed or is freed. After a `break` the span is exported when PHP frees the stream, which with the Anthropic client can take a garbage collection, and at the latest when the process ends. It carries what had been received, and ends at the time of the last data read.
 - A stream is read by the client in blocks, so an abandoned one can already have received more than your loop saw.
 - `toolRunner()` and `thread()` keep the conversation and parent span of the moment they were called. Tools that the runner runs are your code: record them with `startAiCall()`, and iterate the runner inside `withConversation()` if a tool calls a model itself.
 - On a wrapped `Anthropic\Client`, `$client->beta` and `$client->beta->messages` are stand-ins that implement the SDK's contracts, not its final service classes. A type hint on `Anthropic\Services\Beta\MessagesService` will not accept them. On the Foundry client the services stay as they are and a runner or thread takes the context it is run in.

@@ -126,6 +126,67 @@ final class StreamsTest extends AiTestCase
         $this->assertSame(['input_tokens' => 10], self::usageOf($spans[1]));
     }
 
+    /** @return array<string, array{0: string}> */
+    public static function providers(): array
+    {
+        return ['anthropic' => ['anthropic'], 'openai' => ['openai']];
+    }
+
+    /**
+     * A stream the caller left and that PHP has not freed yet, as when a script ends.
+     *
+     * @return array{0: object, 1: int} the stream and the number of events left to read
+     */
+    private function leftStream(string $provider): object
+    {
+        if ($provider === 'openai') {
+            $client = wrapOpenAI($this->openai());
+            $this->provider->sse(self::chatEvents(str_repeat('word', 5000)));
+            $stream = $client->chat()->createStreamed(self::chat());
+        } else {
+            $client = wrapAnthropic($this->anthropic());
+            $this->provider->sse(self::messageEvents(str_repeat('word', 5000)));
+            $stream = $client->messages->createStream(...self::ask());
+        }
+        foreach ($stream as $event) {
+            break;
+        }
+
+        return $stream;
+    }
+
+    /** @dataProvider providers */
+    public function testWhatWasReceivedIsKeptWhenTheProcessEnds(string $provider): void
+    {
+        $stream = $this->leftStream($provider);
+        $this->assertCount(0, $this->spans());
+        usleep(400000);
+
+        \LogTide\Ai\AiCall::endAll();
+
+        $span = $this->span();
+        $this->assertNotNull($stream);
+        $this->assertStringEndsWith($provider === 'openai' ? '-9' : '_01', $span['attrs']['gen_ai.response.id']);
+        $this->assertArrayHasKey('gen_ai.response.model', $span['attrs']);
+        if ($provider === 'anthropic') {
+            $this->assertSame(['input_tokens' => 10], self::usageOf($span));
+        }
+        // it ended when the last data was read, not now
+        $this->assertLessThan(300e6, $span['endTimeUnixNano'] - $span['startTimeUnixNano']);
+    }
+
+    /** @dataProvider providers */
+    public function testAFreedStreamEndsAtTheLastDataRead(string $provider): void
+    {
+        $stream = $this->leftStream($provider);
+        usleep(400000);
+        unset($stream);
+
+        $span = $this->span();
+        $this->assertArrayHasKey('gen_ai.response.id', $span['attrs']);
+        $this->assertLessThan(300e6, $span['endTimeUnixNano'] - $span['startTimeUnixNano']);
+    }
+
     public function testStreamFailingMidway(): void
     {
         $anthropic = wrapAnthropic($this->anthropic());

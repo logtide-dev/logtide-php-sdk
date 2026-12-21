@@ -24,7 +24,7 @@ final class ErrorRecorder extends Recorder
         parent::__construct($call);
     }
 
-    public function read(string $bytes): void
+    protected function consume(string $bytes): void
     {
         if (!$this->isDone() && strlen($this->body) < 65536) {
             $this->body .= $bytes;

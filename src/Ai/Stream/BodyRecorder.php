@@ -17,7 +17,7 @@ final class BodyRecorder extends Recorder
         parent::__construct($call);
     }
 
-    public function read(string $bytes): void
+    protected function consume(string $bytes): void
     {
         if (!$this->isDone()) {
             $this->body .= $bytes;

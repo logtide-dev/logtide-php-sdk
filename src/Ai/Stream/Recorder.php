@@ -16,11 +16,27 @@ abstract class Recorder
 {
     private bool $done = false;
 
+    private ?float $lastReadAt = null;
+
     public function __construct(protected readonly AiCall $call)
     {
+        $call->watch($this);
     }
 
-    abstract public function read(string $bytes): void;
+    /** The client read these bytes of the body. */
+    public function read(string $bytes): void
+    {
+        $this->lastReadAt = microtime(true);
+        $this->consume($bytes);
+    }
+
+    abstract protected function consume(string $bytes): void;
+
+    /** Ends the call with what has been read so far. */
+    public function finalise(): void
+    {
+        $this->done();
+    }
 
     /** The client reached the end of the body. */
     public function end(): void
@@ -37,6 +53,8 @@ abstract class Recorder
     public function failed(string $type, \Throwable $error): void
     {
         $this->call->fail($type, null, $error->getMessage());
+        // the failure happened now, not when the last data came
+        $this->lastReadAt = null;
         $this->done();
     }
 
@@ -53,6 +71,9 @@ abstract class Recorder
         try {
             $this->collect();
         } finally {
+            if ($this->lastReadAt !== null) {
+                $this->call->lastDataAt($this->lastReadAt);
+            }
             $this->call->end();
         }
     }

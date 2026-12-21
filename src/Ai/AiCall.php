@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LogTide\Ai;
 
+use LogTide\Ai\Stream\Recorder;
 use LogTide\ClientInterface;
 use LogTide\Enum\SpanKind;
 use LogTide\Enum\SpanStatus;
@@ -33,6 +34,11 @@ final class AiCall
     private ?string $errorMessage = null;
 
     private ?string $errorStacktrace = null;
+
+    private ?float $lastDataAt = null;
+
+    /** @var \WeakReference<Recorder>|null what reads the response of this call */
+    private ?\WeakReference $recorder = null;
 
     private function __construct(
         private readonly ?ClientInterface $client = null,
@@ -217,6 +223,23 @@ final class AiCall
         unset($this->attributes['http.response.status_code']);
     }
 
+    /** @internal */
+    public function watch(Recorder $recorder): void
+    {
+        $this->recorder = \WeakReference::create($recorder);
+    }
+
+    /**
+     * The provider's answer was last heard from at this time: the span ends then, however late
+     * somebody notices that the caller has left it.
+     *
+     * @internal
+     */
+    public function lastDataAt(float $time): void
+    {
+        $this->lastDataAt = $time;
+    }
+
     /** Ends the span. Later calls on the handle do nothing. */
     public function end(): void
     {
@@ -240,6 +263,9 @@ final class AiCall
                 ], static fn (?string $value): bool => $value !== null));
                 $span->setStatus(SpanStatus::ERROR, $this->errorMessage ?? $this->errorType);
             }
+            if ($this->lastDataAt !== null) {
+                $span->finish(endTime: $this->lastDataAt);
+            }
             $this->client?->finishSpan($span);
         } catch (\Throwable) {
         }
@@ -250,7 +276,10 @@ final class AiCall
     {
         try {
             foreach (self::$open as $reference) {
-                $reference->get()?->end();
+                $call = $reference->get();
+                // a stream the caller left but PHP has not freed: keep what it received
+                $call?->recorder?->get()?->finalise();
+                $call?->end();
             }
             self::$open = [];
             LogtideSdk::getCurrentHub()->flush();
