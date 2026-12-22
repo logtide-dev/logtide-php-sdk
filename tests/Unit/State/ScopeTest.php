@@ -198,15 +198,15 @@ final class ScopeTest extends TestCase
         $this->assertSame(LogLevel::WARN, $result->getLevel());
     }
 
-    public function testApplyToEventSetsTraceIdFromPropagationContext(): void
+    public function testApplyToEventInventsNoTraceWithoutASpan(): void
     {
         $scope = new Scope();
 
         $event = Event::createLog(LogLevel::INFO, 'test');
         $result = $scope->applyToEvent($event);
 
-        $this->assertNotNull($result->getTraceId());
-        $this->assertSame($scope->getPropagationContext()->getTraceId(), $result->getTraceId());
+        $this->assertNull($result->getTraceId());
+        $this->assertNull($result->getSpanId());
     }
 
     public function testApplyToEventSetsTraceIdFromSpan(): void

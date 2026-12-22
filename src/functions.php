@@ -97,7 +97,11 @@ function getTraceparent(): string
         return "00-{$span->getTraceId()}-{$span->getSpanId()}-{$flags}";
     }
 
-    return $scope->getPropagationContext()->toTraceparent();
+    $context = $scope->getPropagationContext();
+
+    // with nothing traced and nothing inbound, each call is on its own: the scope's ids would put
+    // every outgoing request of a worker into one trace
+    return ($context->isRemote() ? $context : PropagationContext::create())->toTraceparent();
 }
 
 /** The `tracestate` to send along with getTraceparent(), when there is one. */

@@ -154,14 +154,16 @@ final class Scope
             $event->setLevel($this->level);
         }
 
-        // the span in progress, else the active OpenTelemetry span, else the request context
+        // the span in progress, else the active OpenTelemetry span, else the trace the request
+        // came in with. The scope's own ids are exported nowhere: a log outside them has none.
         $otel = $this->span === null ? Bridge::activeContext() : null;
-        $traceId = $this->span?->getTraceId() ?? $otel[0] ?? $this->propagationContext->getTraceId();
+        $inbound = $this->propagationContext->isRemote() ? $this->propagationContext->getTraceId() : null;
+        $traceId = $this->span?->getTraceId() ?? $otel[0] ?? $inbound;
         if ($event->getTraceId() === null) {
             $event->setTraceId($traceId);
         }
 
-        $spanId = $this->span?->getSpanId() ?? $otel[1] ?? $this->propagationContext->getSpanId();
+        $spanId = $this->span?->getSpanId() ?? $otel[1] ?? null;
         if ($event->getSpanId() === null) {
             $event->setSpanId($spanId);
         }

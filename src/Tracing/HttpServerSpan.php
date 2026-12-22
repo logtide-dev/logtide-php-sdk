@@ -47,6 +47,8 @@ final class HttpServerSpan
             ? PropagationContext::fromTraceparent($traceparent, $tracestate)
             : null;
         $scope->setPropagationContext($context ?? PropagationContext::create());
+        // a server span is a root, or a child of the caller: never of what a worker has open around it
+        $scope->setSpan(null);
 
         $attributes['http.method'] = strtoupper($method);
         if ($route !== null && $route !== '') {

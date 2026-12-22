@@ -10,12 +10,13 @@ use LogTide\Enum\LogLevel;
 use LogTide\Event;
 use LogTide\EventHint;
 use LogTide\OpenTelemetry\Bridge;
+use LogTide\Tracing\PropagationContext;
 use LogTide\Tracing\Span;
 
 final class Hub implements HubInterface
 {
-    /** @var array<array{client: ?ClientInterface, scope: Scope}> */
-    private array $stack = [];
+    /** The stack of scopes of everything that is not a Swoole coroutine. */
+    private readonly \stdClass $main;
 
     private ?string $lastEventId = null;
 
@@ -25,25 +26,64 @@ final class Hub implements HubInterface
     public function __construct(?ClientInterface $client = null, ?Scope $scope = null)
     {
         $this->previousSpans = new \WeakMap();
-        $this->stack[] = [
-            'client' => $client,
-            'scope' => $scope ?? new Scope(),
-        ];
+        $this->main = (object) ['frames' => [['client' => $client, 'scope' => $scope ?? new Scope()]]];
+    }
+
+    /**
+     * The stack of the code that is running. Swoole serves requests in coroutines of one process:
+     * each has a stack of its own, started from that of the coroutine that made it, so that nothing
+     * of one request is seen by another.
+     */
+    private function stack(): \stdClass
+    {
+        if (!class_exists('Swoole\\Coroutine', false)) {
+            return $this->main;
+        }
+        $coroutine = (int) call_user_func(['Swoole\\Coroutine', 'getCid']);
+        if ($coroutine <= 0) {
+            return $this->main;
+        }
+        $key = 'logtide.hub.' . spl_object_id($this);
+        $store = call_user_func(['Swoole\\Coroutine', 'getContext'], $coroutine);
+        if (isset($store[$key])) {
+            return $store[$key];
+        }
+
+        $from = null;
+        $parent = $coroutine;
+        while ($from === null && ($parent = (int) call_user_func(['Swoole\\Coroutine', 'getPcid'], $parent)) > 0) {
+            $from = call_user_func(['Swoole\\Coroutine', 'getContext'], $parent)[$key] ?? null;
+        }
+        $top = $from ?? $this->main;
+        $frame = $top->frames[array_key_last($top->frames)];
+        $scope = $frame['scope']->clone();
+        if ($from === null) {
+            // a new request: no span and no inbound trace of what runs outside the coroutines
+            $scope->setSpan(null);
+            $scope->setPropagationContext(PropagationContext::create());
+        }
+
+        return $store[$key] = (object) ['frames' => [['client' => $frame['client'], 'scope' => $scope]]];
     }
 
     public function bindClient(ClientInterface $client): void
     {
-        $this->stack[array_key_last($this->stack)]['client'] = $client;
+        $stack = $this->stack();
+        $stack->frames[array_key_last($stack->frames)]['client'] = $client;
     }
 
     public function getClient(): ?ClientInterface
     {
-        return $this->stack[array_key_last($this->stack)]['client'] ?? null;
+        $stack = $this->stack();
+
+        return $stack->frames[array_key_last($stack->frames)]['client'] ?? null;
     }
 
     public function getScope(): Scope
     {
-        return $this->stack[array_key_last($this->stack)]['scope'];
+        $stack = $this->stack();
+
+        return $stack->frames[array_key_last($stack->frames)]['scope'];
     }
 
     public function pushScope(): Scope
@@ -51,7 +91,7 @@ final class Hub implements HubInterface
         $currentScope = $this->getScope();
         $newScope = $currentScope->clone();
 
-        $this->stack[] = [
+        $this->stack()->frames[] = [
             'client' => $this->getClient(),
             'scope' => $newScope,
         ];
@@ -61,10 +101,11 @@ final class Hub implements HubInterface
 
     public function popScope(): void
     {
-        if (count($this->stack) <= 1) {
+        $stack = $this->stack();
+        if (count($stack->frames) <= 1) {
             return;
         }
-        array_pop($this->stack);
+        array_pop($stack->frames);
     }
 
     public function withScope(callable $callback): mixed
@@ -238,10 +279,10 @@ final class Hub implements HubInterface
             return $options;
         }
 
+        // a root span starts a trace of its own, unless one came in from outside
         $context = $scope->getPropagationContext();
-        $options['trace_id'] = $options['trace_id'] ?? $context->getTraceId();
-
-        if ($context->isRemote() && $options['trace_id'] === $context->getTraceId()) {
+        if ($context->isRemote() && ($options['trace_id'] ?? $context->getTraceId()) === $context->getTraceId()) {
+            $options['trace_id'] = $context->getTraceId();
             $options['parent_span_id'] = $options['parent_span_id'] ?? $context->getParentSpanId();
             if (!isset($options['sampled'])) {
                 $options['sampled'] = $context->isSampled();
