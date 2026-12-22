@@ -115,11 +115,16 @@ $hub->withScope(function () use ($hub) {
 | `release` | `string` | `null` | Release / version identifier |
 | `batch_size` | `int` | `100` | Logs to batch before sending |
 | `flush_interval` | `int` | `5000` | Flush buffered logs and spans when this many ms passed since the last attempt, checked when something is added and wherever a worker calls `Hub::flushIfDue()` (there is no background timer). `0` turns it off |
-| `max_buffer_size` | `int` | `10000` | Max logs in buffer before dropping |
-| `max_retries` | `int` | `3` | Max retry attempts on failure |
+| `max_buffer_size` | `int` | `20000` | Most logs (and, apart, spans) held while they cannot be sent; past it the oldest is dropped |
+| `max_buffer_bytes` | `int` | `16777216` | The same limit in bytes |
+| `max_batch_bytes` | `int` | `5242880` | Most bytes in one request, which never holds more than 1000 entries |
+| `max_retries` | `int` | `30` | Attempts after the first before a batch is given up |
+| `flush_timeout` | `int` | `10000` | How long `flush()` may keep trying on the command line, in ms |
+| `http_timeout` | `float` | `5.0` | Seconds one request may take |
+| `http_connect_timeout` | `float` | `2.0` | Seconds to connect |
 | `retry_delay_ms` | `int` | `1000` | Initial retry delay (exponential backoff) |
 | `circuit_breaker_threshold` | `int` | `5` | Failures before opening circuit |
-| `circuit_breaker_reset_ms` | `int` | `30000` | Time before retrying after circuit opens |
+| `circuit_breaker_reset_ms` | `int` | `10000` | Time before retrying after circuit opens |
 | `max_breadcrumbs` | `int` | `100` | Max breadcrumbs to keep |
 | `traces_sample_rate` | `float` | `1.0` | Sample rate for traces (0.0 to 1.0) |
 | `debug` | `bool` | `false` | Enable debug logging |
@@ -134,6 +139,16 @@ $hub->withScope(function () use ($hub) {
 | `global_metadata` | `array` | `[]` | Global metadata for all events |
 
 ---
+
+## Delivery and outages
+
+PHP has no background thread, so logs and spans are sent from your own process: when a batch is full or `flush_interval` has passed, on `flush()`, and when the process ends.
+
+- A capture never pauses between attempts. When a request fails the batch stays at the front and a later capture, `flushIfDue()` or `flush()` sends it again. One capture can still be held by the request it makes, at most `http_timeout`, and for about a second while it catches up after an outage.
+- On the command line `flush()` waits between attempts, up to `flush_timeout`. In a web request it tries once.
+- A batch the server refuses with 400 or 413 is halved until only the refused entry is dropped. 401, 403 and other 4xx drop the batch.
+- Nothing is written to disk. A web request that ends while the server is away loses what it captured. A long running worker keeps it, within the buffer limits.
+- `getMetrics()` of the `BatchTransport` counts what was sent and dropped.
 
 ## Distributed Tracing
 
@@ -304,7 +319,7 @@ With `capture_content` in that array you can also pass `input_messages`, `system
 
 - A streamed call ends when the stream is read to the end, fails, is closed or is freed. After a `break` the span is exported when PHP frees the stream, which with the Anthropic client can take a garbage collection, and at the latest when the process ends. It carries what had been received, and ends at the time of the last data read.
 - A stream is read by the client in blocks, so an abandoned one can already have received more than your loop saw.
-- `toolRunner()` keeps the conversation and parent span of the moment it was called. A message thread is an object you keep, so each `send()` and `sendStream()` takes those of the moment it runs, and so does a runner made from a thread. Tools that the runner runs are your code: record them with `startAiCall()`, and iterate the runner inside `withConversation()` if a tool calls a model itself.
+- `toolRunner()` keeps the conversation and parent span of the moment it was called, also when there were none. A message thread is an object you keep, so each `send()` and `sendStream()` takes those of the moment it runs, and so does a runner made from a thread. Tools that the runner runs are your code: record them with `startAiCall()`, and iterate the runner inside `withConversation()` if a tool calls a model itself.
 - On an `Anthropic\Client` wrapped after `init()`, `$client->beta` and `$client->beta->messages` are stand-ins that implement the SDK's contracts, not its final service classes. A type hint on `Anthropic\Services\Beta\MessagesService` will not accept them. On the Foundry client the services stay as they are and a runner takes the context it is run in.
 - `withConversation()` covers the code that runs inside the callback. Fibers and Swoole coroutines do not see each other's ids. A fiber started inside another fiber's `withConversation()` does not inherit its id, a child coroutine does.
 - At most 1000 calls can be open at once, past that the oldest is dropped without being exported.
