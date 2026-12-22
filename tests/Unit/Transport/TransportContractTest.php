@@ -220,6 +220,7 @@ final class TransportContractTest extends TestCase
 
         // two batches of 100 are taken apart (64 splits each), the other eight are sent once
         $this->assertCount(2 * 129 + 8, $this->server->requests);
+        $this->assertLessThan(300, count($this->server->requests));
         $this->assertSame(1000, $transport->getMetrics()['logs_dropped']);
         $this->assertSame(0, $transport->getMetrics()['buffer_size']);
         $this->assertSame(0, $transport->getMetrics()['circuit_breaker_trips']);
@@ -253,6 +254,42 @@ final class TransportContractTest extends TestCase
         $this->add($transport, 8, 4);
 
         $this->assertSame(['0', '1', '2', '3', '8', '10', '11'], $this->server->received);
+    }
+
+    /** @return array<string, array{0: int, 1: int}> size of the refused batches, entries the next one delivers */
+    public static function batchSizes(): array
+    {
+        return ['9 say nothing' => [9, 8], '10 are enough' => [10, 0]];
+    }
+
+    /** @dataProvider batchSizes */
+    public function testOnlyBatchesOfTenOrMoreCountAsRefused(int $size, int $delivered): void
+    {
+        $transport = $this->transport(['batch_size' => $size]);
+        $this->server->mode = 400;
+        $this->add($transport, 0, 2 * $size);
+        $this->server->mode = 'up';
+        $this->server->poison = '100';
+        $this->add($transport, 100, $size);
+
+        $this->assertCount($delivered, $this->server->received);
+    }
+
+    public function testAnAcceptedBatchOfAnySizeStartsTheCountAgain(): void
+    {
+        $transport = $this->transport(['batch_size' => 10]);
+        $this->server->mode = 400;
+        $this->add($transport, 0, 10);
+        $this->server->mode = 'up';
+        $transport->sendLogs([self::log('one')]);
+        $transport->flush();
+        $this->server->mode = 400;
+        $this->add($transport, 10, 10);
+        $this->server->mode = 'up';
+        $this->server->poison = '105';
+        $this->add($transport, 100, 10);
+
+        $this->assertCount(1 + 9, $this->server->received);
     }
 
     public function testRefusedSingleEntriesAloneDoNotStopTheSplitting(): void

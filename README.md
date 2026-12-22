@@ -150,7 +150,7 @@ PHP has no background thread, so logs and spans are sent from your own process: 
 - On the command line `flush()` waits between attempts, up to `flush_timeout`. In a web request it tries once.
 - At the end of a web request logs and spans together get 5 seconds. A server that does not answer holds the request that long, once.
 - A custom `HttpClientInterface` may return a refusal or throw it. A thrown one counts by its status when the exception carries it (a response, `getStatusCode()` or its code); it can only be held to the limits above if the request timeouts it uses are short.
-- A batch the server refuses with 400 or 413 is halved until only the refused entry is dropped. When two batches in a row are refused in full, the following ones are sent once and dropped whole, until one is accepted. 401, 403 and other 4xx drop the batch.
+- A batch the server refuses with 400 or 413 is halved until only the refused entry is dropped. When two batches of 10 entries or more in a row are refused in full, the following ones are sent once and dropped whole, until one is accepted. 401, 403 and other 4xx drop the batch.
 - `getMetrics()` of the `BatchTransport` counts what was sent and dropped.
 
 ## Distributed Tracing

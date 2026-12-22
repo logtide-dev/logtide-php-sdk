@@ -17,6 +17,9 @@ final class DeliveryQueue
     /** Room left in a request for what surrounds the entries. */
     private const ENVELOPE = 1024;
 
+    /** A refused batch smaller than this says too little about the server. */
+    private const EVIDENCE = 10;
+
     /** @var array<int, array{0: object, 1: int}> entry and its bytes */
     private array $items = [];
 
@@ -123,12 +126,12 @@ final class DeliveryQueue
 
     /**
      * A piece of a batch is done with. When the whole batch is, and the server refused every entry,
-     * it counts towards the point where splitting stops. A batch of one says nothing: there was
-     * nothing to split.
+     * it counts towards the point where splitting stops. Small batches do not: two bad entries that
+     * happened to be alone must not get a whole batch dropped.
      */
     public function settle(\stdClass $splits): void
     {
-        if (--$splits->open === 0 && !$splits->spared && $splits->size > 1) {
+        if (--$splits->open === 0 && !$splits->spared && $splits->size >= self::EVIDENCE) {
             $this->refusedInRow++;
         }
     }
