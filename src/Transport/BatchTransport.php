@@ -25,6 +25,9 @@ final class BatchTransport implements TransportInterface
 
     private const MAX_SPLITS = 64;
 
+    /** After this many batches in a row refused in full, the next ones are no longer split. */
+    private const REFUSED_BATCHES = 2;
+
     private const MAX_PAUSE = 10.0;
 
     private const MAX_RETRY_AFTER = 300.0;
@@ -327,6 +330,7 @@ final class BatchTransport implements TransportInterface
             $queue->failures = 0;
             $queue->nextAttemptAt = 0.0;
             $queue->sent += $count;
+            $queue->accepted($batch['splits']);
 
             return true;
         } catch (HttpStatusException $e) {
@@ -342,11 +346,19 @@ final class BatchTransport implements TransportInterface
             // the server answered: send smaller pieces, to lose only what it refuses
             $queue->breaker->recordSuccess();
             $queue->failures = 0;
-            if ($count === 1 || $batch['splits']->count >= self::MAX_SPLITS) {
+            $refusesAll = $queue->refusedInRow >= self::REFUSED_BATCHES;
+            if ($refusesAll || $count === 1 || $batch['splits']->count >= self::MAX_SPLITS) {
                 $queue->dropped += $count;
-                $this->debugLog("HTTP {$status}, dropping {$count} entries");
+                if (!$refusesAll) {
+                    $this->debugLog("HTTP {$status}, dropping {$count} entries");
+                    $queue->settle($batch['splits']);
+                    if ($queue->refusedInRow === self::REFUSED_BATCHES) {
+                        $this->debugLog('The server refuses everything: dropping whole batches until one is accepted');
+                    }
+                }
             } else {
                 $batch['splits']->count++;
+                $batch['splits']->open++;
                 $half = intdiv($count + 1, 2);
                 $queue->putBack(
                     ['entries' => array_slice($batch['entries'], 0, $half)] + $batch,
@@ -359,6 +371,8 @@ final class BatchTransport implements TransportInterface
 
         if ($status !== null && $status >= 400 && $status < 500 && $status !== 408 && $status !== 429) {
             $queue->dropped += $count;
+            $batch['splits']->spared = true;
+            $queue->settle($batch['splits']);
             if (($status === 401 || $status === 403) && !$this->warnedOfAuth) {
                 $this->warnedOfAuth = true;
                 $this->debugLog("HTTP {$status}: check the API key, data is being dropped");
@@ -381,6 +395,8 @@ final class BatchTransport implements TransportInterface
 
         if ($batch['attempts'] > $this->maxRetries) {
             $queue->dropped += $count;
+            $batch['splits']->spared = true;
+            $queue->settle($batch['splits']);
             $this->debugLog("Retries used up, dropping {$count} entries");
         } else {
             $this->retries++;

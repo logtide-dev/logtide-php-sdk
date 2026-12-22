@@ -44,6 +44,9 @@ final class DeliveryQueue
 
     public int $dropped = 0;
 
+    /** Batches in a row of which the server refused every entry. */
+    public int $refusedInRow = 0;
+
     public function __construct(
         public CircuitBreaker $breaker,
         private readonly int $maxSize,
@@ -89,7 +92,9 @@ final class DeliveryQueue
                 $entries[] = $item;
                 unset($this->items[$this->head++]);
             }
-            $batch = ['entries' => $entries, 'attempts' => 0, 'splits' => (object) ['count' => 0]];
+            // shared by the pieces the batch may be cut into
+            $splits = (object) ['count' => 0, 'open' => 1, 'size' => count($entries), 'spared' => false];
+            $batch = ['entries' => $entries, 'attempts' => 0, 'splits' => $splits];
         }
         foreach ($batch['entries'] as $item) {
             $this->count--;
@@ -114,6 +119,26 @@ final class DeliveryQueue
         }
         array_unshift($this->batches, ...array_values($batches));
         $this->trim();
+    }
+
+    /**
+     * A piece of a batch is done with. When the whole batch is, and the server refused every entry,
+     * it counts towards the point where splitting stops. A batch of one says nothing: there was
+     * nothing to split.
+     */
+    public function settle(\stdClass $splits): void
+    {
+        if (--$splits->open === 0 && !$splits->spared && $splits->size > 1) {
+            $this->refusedInRow++;
+        }
+    }
+
+    /** The server took entries: what it refused before was not everything. */
+    public function accepted(\stdClass $splits): void
+    {
+        $splits->spared = true;
+        $this->refusedInRow = 0;
+        $this->settle($splits);
     }
 
     /** Drops everything, without counting it. */

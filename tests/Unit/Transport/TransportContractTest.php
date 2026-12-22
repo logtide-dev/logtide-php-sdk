@@ -211,17 +211,63 @@ final class TransportContractTest extends TestCase
         $this->assertSame('closed', $transport->getMetrics()['circuit_breaker_state']);
     }
 
-    public function testT06AServerThatRefusesEverythingCostsABoundedNumberOfRequests(): void
+    public function testT06AServerThatRefusesEverythingStopsBeingSplitFor(): void
     {
-        $transport = $this->transport(['batch_size' => 1000]);
+        $transport = $this->transport();
         $this->server->mode = 400;
         $this->add($transport, 0, 1000);
         $transport->flush();
 
-        $this->assertLessThan(150, count($this->server->requests));
+        // two batches of 100 are taken apart (64 splits each), the other eight are sent once
+        $this->assertCount(2 * 129 + 8, $this->server->requests);
         $this->assertSame(1000, $transport->getMetrics()['logs_dropped']);
         $this->assertSame(0, $transport->getMetrics()['buffer_size']);
         $this->assertSame(0, $transport->getMetrics()['circuit_breaker_trips']);
+
+        $this->server->requests = [];
+        $this->add($transport, 1000, 1000);
+        $transport->flush();
+        $this->assertCount(10, $this->server->requests);
+        $this->assertSame(2000, $transport->getMetrics()['logs_dropped']);
+
+        // one batch gets through: splitting is allowed again
+        $this->server->mode = 'up';
+        $this->add($transport, 2000, 100);
+        $this->server->poison = '2150';
+        $this->add($transport, 2100, 100);
+        $transport->flush();
+
+        $this->assertSame(2001, $transport->getMetrics()['logs_dropped']);
+        $this->assertSame(199, $transport->getMetrics()['logs_sent']);
+    }
+
+    public function testOneRefusedBatchBetweenAcceptedOnesStartsNothing(): void
+    {
+        $transport = $this->transport(['batch_size' => 4]);
+        foreach ([400, 'up', 400] as $mode) {
+            $this->server->mode = $mode;
+            $this->add($transport, 0, 4);
+        }
+        $this->server->mode = 'up';
+        $this->server->poison = '9';
+        $this->add($transport, 8, 4);
+
+        $this->assertSame(['0', '1', '2', '3', '8', '10', '11'], $this->server->received);
+    }
+
+    public function testRefusedSingleEntriesAloneDoNotStopTheSplitting(): void
+    {
+        $transport = $this->transport(['batch_size' => 4]);
+        $this->server->mode = 400;
+        foreach (['a', 'b', 'c'] as $alone) {
+            $transport->sendLogs([self::log($alone)]);
+            $transport->flush();
+        }
+        $this->server->mode = 'up';
+        $this->server->poison = '2';
+        $this->add($transport, 0, 4);
+
+        $this->assertSame(['0', '1', '3'], $this->server->received);
     }
 
     public function testT07AuthFailureDropsTheBatchAfterOneRequest(): void
