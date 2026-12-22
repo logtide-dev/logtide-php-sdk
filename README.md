@@ -144,10 +144,13 @@ $hub->withScope(function () use ($hub) {
 
 PHP has no background thread, so logs and spans are sent from your own process: when a batch is full or `flush_interval` has passed, on `flush()`, and when the process ends.
 
+**A web request that ends while the LogTide server cannot be reached loses the logs and spans it captured.** Nothing is written to disk and nothing carries over to the next request. Only a process that keeps running, such as a queue worker, holds them until the server is back.
+
 - A capture never pauses between attempts. When a request fails the batch stays at the front and a later capture, `flushIfDue()` or `flush()` sends it again. One capture can still be held by the request it makes, at most `http_timeout`, and for about a second while it catches up after an outage.
 - On the command line `flush()` waits between attempts, up to `flush_timeout`. In a web request it tries once.
+- At the end of a web request logs and spans together get 5 seconds. A server that does not answer holds the request that long, once.
+- A custom `HttpClientInterface` may return a refusal or throw it. A thrown one counts by its status when the exception carries it (a response, `getStatusCode()` or its code); it can only be held to the limits above if the request timeouts it uses are short.
 - A batch the server refuses with 400 or 413 is halved until only the refused entry is dropped. 401, 403 and other 4xx drop the batch.
-- Nothing is written to disk. A web request that ends while the server is away loses what it captured. A long running worker keeps it, within the buffer limits.
 - `getMetrics()` of the `BatchTransport` counts what was sent and dropped.
 
 ## Distributed Tracing
