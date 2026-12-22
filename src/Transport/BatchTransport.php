@@ -5,210 +5,358 @@ declare(strict_types=1);
 namespace LogTide\Transport;
 
 use LogTide\Event;
+use LogTide\Exception\HttpStatusException;
 use LogTide\Options;
 use LogTide\Tracing\Span;
 use LogTide\Util\CircuitBreaker;
 
+/**
+ * Buffers logs and spans and sends them in batches.
+ *
+ * PHP has no background thread: sending happens when something is captured, when flushIfDue() is
+ * called, and on flush() or close(). A capture makes no pause between attempts, ever: after a
+ * failure the batch waits for a later call. Only an explicit flush on the command line waits and
+ * tries again, up to flush_timeout.
+ */
 final class BatchTransport implements TransportInterface
 {
-    /** @var Event[] */
-    private array $logBuffer = [];
+    private const MAX_ENTRIES = 1000;
 
-    /** @var Span[] */
-    private array $spanBuffer = [];
+    private const MAX_SPLITS = 64;
 
-    private readonly CircuitBreaker $circuitBreaker;
+    private const MAX_PAUSE = 10.0;
+
+    private const MAX_RETRY_AFTER = 300.0;
+
+    /** Seconds after which a capture starts no further request. */
+    private const CAPTURE_BUDGET = 1.0;
+
+    private readonly DeliveryQueue $logs;
+
+    private readonly DeliveryQueue $spans;
+
     private readonly int $batchSize;
-    private readonly int $maxBufferSize;
+    private readonly int $maxBatchBytes;
     private readonly int $maxRetries;
     private readonly int $retryDelayMs;
+    private readonly float $flushTimeout;
+    private readonly float $flushInterval;
     private readonly bool $debug;
-    private readonly int $flushIntervalNs;
-    private int $lastFlushAttempt;
+    private readonly \Closure $clock;
+    private readonly \Closure $sleep;
+    private readonly \Closure $processId;
 
-    private int $logsSent = 0;
-    private int $logsDropped = 0;
+    private float $lastTimedFlush;
+    private int $pid;
+    private bool $closed = false;
+    private bool $warnedOfAuth = false;
     private int $errors = 0;
     private int $retries = 0;
 
+    /** @var list<float> the last request times, in milliseconds */
+    private array $latencies = [];
+
+    /**
+     * @param \Closure(): float|null $clock seconds, for tests
+     * @param \Closure(float): void|null $sleep for tests
+     * @param \Closure(): int|null $processId for tests
+     */
     public function __construct(
         private readonly TransportInterface $logTransport,
         private readonly TransportInterface $spanTransport,
         Options $options,
+        ?\Closure $clock = null,
+        ?\Closure $sleep = null,
+        ?\Closure $processId = null,
     ) {
-        $this->batchSize = $options->getBatchSize();
-        $this->maxBufferSize = $options->getMaxBufferSize();
+        $this->batchSize = max(1, min(self::MAX_ENTRIES, $options->getBatchSize()));
+        $this->maxBatchBytes = $options->getMaxBatchBytes();
         $this->maxRetries = $options->getMaxRetries();
         $this->retryDelayMs = $options->getRetryDelayMs();
+        $this->flushTimeout = $options->getFlushTimeout() / 1000;
+        $this->flushInterval = max(0, $options->getFlushInterval()) / 1000;
         $this->debug = $options->isDebug();
-        $this->flushIntervalNs = max(0, $options->getFlushInterval()) * 1_000_000;
-        $this->lastFlushAttempt = hrtime(true);
+        $this->clock = $clock ?? static fn (): float => hrtime(true) / 1e9;
+        $this->sleep = $sleep ?? static function (float $seconds): void {
+            usleep((int) ($seconds * 1_000_000));
+        };
+        $this->processId = $processId ?? static fn (): int => (int) getmypid();
+        $this->pid = ($this->processId)();
+        $this->lastTimedFlush = ($this->clock)();
 
-        $this->circuitBreaker = new CircuitBreaker(
-            $options->getCircuitBreakerThreshold(),
-            $options->getCircuitBreakerResetMs(),
+        $queue = fn (): DeliveryQueue => new DeliveryQueue(
+            new CircuitBreaker(
+                $options->getCircuitBreakerThreshold(),
+                $options->getCircuitBreakerResetMs(),
+                $this->clock,
+            ),
+            $options->getMaxBufferSize(),
+            $options->getMaxBufferBytes(),
         );
+        $this->logs = $queue();
+        $this->spans = $queue();
     }
 
     public function sendLogs(array $events): void
     {
+        $this->checkProcess();
         foreach ($events as $event) {
-            if (count($this->logBuffer) >= $this->maxBufferSize) {
-                $this->logsDropped++;
-                $this->debugLog("Buffer full, dropping log");
+            $json = $this->closed ? null : $event->freeze();
+            if ($json === null) {
+                $this->logs->dropped++;
                 continue;
             }
-            $this->logBuffer[] = $event;
+            $this->logs->push($event, strlen($json));
         }
-
-        if (count($this->logBuffer) >= $this->batchSize) {
-            $this->flushLogs();
-        } else {
-            $this->flushIfDue();
-        }
+        $this->sendWhatIsDue();
     }
 
     public function sendSpans(array $spans): void
     {
+        $this->checkProcess();
         foreach ($spans as $span) {
-            if (count($this->spanBuffer) >= $this->maxBufferSize) {
-                break;
+            $size = $this->closed ? null : OtlpHttpTransport::sizeOf($span);
+            if ($size === null) {
+                $this->spans->dropped++;
+                continue;
             }
-            $this->spanBuffer[] = $span;
+            $this->spans->push($span, $size);
         }
-
-        if (count($this->spanBuffer) >= $this->batchSize) {
-            $this->flushSpans();
-        } else {
-            $this->flushIfDue();
-        }
-    }
-
-    public function flush(): void
-    {
-        $this->lastFlushAttempt = hrtime(true);
-        $this->flushLogs();
-        $this->flushSpans();
+        $this->sendWhatIsDue();
     }
 
     /**
-     * Sends what is buffered when `flush_interval` has passed since the last attempt. There is no
-     * background timer: this runs when something is added and wherever a long running process
-     * calls it between units of work. It makes a single attempt, so a server that is down costs
-     * one failed request per interval, not the retry backoff on every job. Does nothing when the
-     * interval is 0 or less, the buffers are empty, or the interval has not passed.
+     * Sends what is buffered, trying at least once even during a pause or with the breaker open.
+     * On the command line it waits between attempts and tries again for up to `flush_timeout`; in
+     * a web request it never waits.
+     *
+     * @param int|null $timeoutMs overrides `flush_timeout`
+     */
+    public function flush(?int $timeoutMs = null): void
+    {
+        $this->checkProcess();
+        if ($this->closed) {
+            return;
+        }
+        $this->lastTimedFlush = ($this->clock)();
+        $deadline = ($this->clock)() + ($timeoutMs === null ? $this->flushTimeout : $timeoutMs / 1000);
+        $mayPause = PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg';
+        foreach ([$this->logs, $this->spans] as $queue) {
+            $queue->draining = true;
+            $this->drain($queue, $deadline, true, $mayPause);
+        }
+    }
+
+    /**
+     * Sends what is due: everything once `flush_interval` has passed, and what is left of a
+     * backlog. There is no background timer: this runs when something is added and wherever a long
+     * running process calls it between units of work. It never waits.
      */
     public function flushIfDue(): void
     {
-        if ($this->flushIntervalNs <= 0 || ($this->logBuffer === [] && $this->spanBuffer === [])) {
-            return;
+        $this->checkProcess();
+        if (!$this->closed) {
+            $this->sendWhatIsDue();
         }
-
-        $now = hrtime(true);
-        if ($now - $this->lastFlushAttempt < $this->flushIntervalNs) {
-            return;
-        }
-        $this->lastFlushAttempt = $now;
-
-        $this->flushLogs(false);
-        $this->flushSpans(false);
     }
 
     public function close(): void
     {
+        $this->checkProcess();
+        if ($this->closed) {
+            return;
+        }
         $this->flush();
+        $this->closed = true;
+        foreach ([$this->logs, $this->spans] as $queue) {
+            $queue->dropped += $queue->count();
+            $queue->clear();
+        }
     }
 
     public function getMetrics(): array
     {
         return [
-            'logs_sent' => $this->logsSent,
-            'logs_dropped' => $this->logsDropped,
+            'logs_sent' => $this->logs->sent,
+            'logs_dropped' => $this->logs->dropped,
+            'spans_sent' => $this->spans->sent,
+            'spans_dropped' => $this->spans->dropped,
             'errors' => $this->errors,
             'retries' => $this->retries,
-            'buffer_size' => count($this->logBuffer),
-            'circuit_breaker_state' => $this->circuitBreaker->getState()->value,
+            'buffer_size' => $this->logs->count(),
+            'span_buffer_size' => $this->spans->count(),
+            'circuit_breaker_state' => $this->logs->breaker->getState()->value,
+            'circuit_breaker_trips' => $this->logs->breaker->getTrips() + $this->spans->breaker->getTrips(),
+            'avg_latency_ms' => $this->latencies === [] ? 0.0 : array_sum($this->latencies) / count($this->latencies),
         ];
     }
 
+    /** The breaker of the logs; spans have their own. */
     public function getCircuitBreaker(): CircuitBreaker
     {
-        return $this->circuitBreaker;
+        return $this->logs->breaker;
     }
 
-    private function flushLogs(bool $retry = true): void
+    /** A forked child leaves what its parent buffered to the parent. */
+    private function checkProcess(): void
     {
-        if (empty($this->logBuffer)) {
+        $pid = ($this->processId)();
+        if ($pid === $this->pid) {
             return;
         }
-
-        if (!$this->circuitBreaker->canAttempt()) {
-            $this->debugLog("Circuit breaker OPEN, skipping log flush");
-            return;
-        }
-
-        $logs = $this->logBuffer;
-        $this->logBuffer = [];
-
-        if ($this->sendWithRetry(fn() => $this->logTransport->sendLogs($logs), $retry)) {
-            $this->logsSent += count($logs);
-        } else {
-            $this->reBuffer($logs);
+        $this->pid = $pid;
+        foreach ([$this->logs, $this->spans] as $queue) {
+            $queue->clear();
+            $queue->sending = false;
         }
     }
 
-    private function flushSpans(bool $retry = true): void
+    private function sendWhatIsDue(): void
     {
-        if (empty($this->spanBuffer)) {
-            return;
+        $now = ($this->clock)();
+        if ($this->flushInterval > 0 && $now - $this->lastTimedFlush >= $this->flushInterval) {
+            $this->lastTimedFlush = $now;
+            $this->logs->draining = $this->logs->count() > 0;
+            $this->spans->draining = $this->spans->count() > 0;
         }
-
-        if (!$this->circuitBreaker->canAttempt()) {
-            $this->debugLog("Circuit breaker OPEN, skipping span flush");
-            return;
-        }
-
-        $spans = $this->spanBuffer;
-        $this->spanBuffer = [];
-
-        if (!$this->sendWithRetry(fn() => $this->spanTransport->sendSpans($spans), $retry) && !$retry) {
-            // a timed attempt that failed keeps its spans for the next one
-            $this->spanBuffer = array_slice(array_merge($spans, $this->spanBuffer), 0, $this->maxBufferSize);
+        foreach ([$this->logs, $this->spans] as $queue) {
+            $this->drain($queue, $now + self::CAPTURE_BUDGET, false, false);
         }
     }
 
-    private function sendWithRetry(callable $send, bool $retry = true): bool
+    private function drain(DeliveryQueue $queue, float $deadline, bool $force, bool $mayPause): void
     {
-        $maxRetries = $retry ? $this->maxRetries : 0;
-        for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
-            try {
-                $send();
-                $this->circuitBreaker->recordSuccess();
-                return true;
-            } catch (\Throwable $e) {
-                $this->errors++;
-
-                if ($attempt < $maxRetries) {
-                    $this->retries++;
-                    $delay = $this->retryDelayMs * (2 ** $attempt);
-                    $this->debugLog("Retry " . ($attempt + 1) . "/{$this->maxRetries} after {$delay}ms: {$e->getMessage()}");
-                    usleep($delay * 1000);
+        // one request at a time: a capture made while one is under way only buffers
+        if ($queue->sending) {
+            return;
+        }
+        $queue->sending = true;
+        try {
+            while (
+                $queue->count() > 0
+                && ($queue->draining || $queue->hasBatch() || $queue->count() >= $this->batchSize)
+            ) {
+                if (!$force && (($this->clock)() < $queue->nextAttemptAt || !$queue->breaker->canAttempt())) {
+                    break;
+                }
+                $delivered = $this->attempt($queue);
+                $force = false;
+                if (!$delivered) {
+                    if (!$mayPause || $queue->breaker->getState() === \LogTide\Enum\CircuitState::OPEN) {
+                        break;
+                    }
+                    $wait = max(0.0, $queue->nextAttemptAt - ($this->clock)());
+                    if (($this->clock)() + $wait >= $deadline) {
+                        break;
+                    }
+                    ($this->sleep)($wait);
+                    $force = true;
+                    continue;
+                }
+                if (($this->clock)() >= $deadline) {
+                    break;
                 }
             }
+        } finally {
+            $queue->sending = false;
+            if ($queue->count() === 0) {
+                $queue->draining = false;
+            }
+        }
+    }
+
+    /** Sends one batch. False when it has to be tried again later. */
+    private function attempt(DeliveryQueue $queue): bool
+    {
+        // an attempt forced while the breaker is open counts neither as a retry nor for the breaker
+        $forced = !$queue->breaker->canAttempt();
+        $batch = $queue->take(self::MAX_ENTRIES, $this->maxBatchBytes);
+        $entries = array_column($batch['entries'], 0);
+        $count = count($entries);
+        $start = ($this->clock)();
+        $status = null;
+        $retryAfter = null;
+        try {
+            if ($queue === $this->logs) {
+                /** @var Event[] $entries */
+                $this->logTransport->sendLogs($entries);
+            } else {
+                /** @var Span[] $entries */
+                $this->spanTransport->sendSpans($entries);
+            }
+            $this->measure($start);
+            $queue->breaker->recordSuccess();
+            $queue->failures = 0;
+            $queue->nextAttemptAt = 0.0;
+            $queue->sent += $count;
+
+            return true;
+        } catch (HttpStatusException $e) {
+            $status = $e->statusCode;
+            $retryAfter = $e->retryAfter;
+        } catch (\Throwable $e) {
+            $this->debugLog("Send failed: {$e->getMessage()}");
+        }
+        $this->measure($start);
+        $this->errors++;
+
+        if ($status === 400 || $status === 413) {
+            // the server answered: send smaller pieces, to lose only what it refuses
+            $queue->breaker->recordSuccess();
+            $queue->failures = 0;
+            if ($count === 1 || $batch['splits']->count >= self::MAX_SPLITS) {
+                $queue->dropped += $count;
+                $this->debugLog("HTTP {$status}, dropping {$count} entries");
+            } else {
+                $batch['splits']->count++;
+                $half = intdiv($count + 1, 2);
+                $queue->putBack(
+                    ['entries' => array_slice($batch['entries'], 0, $half)] + $batch,
+                    ['entries' => array_slice($batch['entries'], $half)] + $batch,
+                );
+            }
+
+            return true;
         }
 
-        $this->circuitBreaker->recordFailure();
+        if ($status !== null && $status >= 400 && $status < 500 && $status !== 408 && $status !== 429) {
+            $queue->dropped += $count;
+            if (($status === 401 || $status === 403) && !$this->warnedOfAuth) {
+                $this->warnedOfAuth = true;
+                $this->debugLog("HTTP {$status}: check the API key, data is being dropped");
+            }
+
+            return true;
+        }
+
+        $queue->draining = true;
+        if (!$forced) {
+            $batch['attempts']++;
+            $queue->breaker->recordFailure();
+        }
+        $queue->failures++;
+        $pause = $retryAfter !== null
+            ? min($retryAfter, self::MAX_RETRY_AFTER)
+            : min($this->retryDelayMs / 1000 * 2 ** min(20, $queue->failures - 1), self::MAX_PAUSE)
+                * (mt_rand(80, 100) / 100);
+        $queue->nextAttemptAt = ($this->clock)() + $pause;
+
+        if ($batch['attempts'] > $this->maxRetries) {
+            $queue->dropped += $count;
+            $this->debugLog("Retries used up, dropping {$count} entries");
+        } else {
+            $this->retries++;
+            $queue->putBack($batch);
+        }
+
         return false;
     }
 
-    /** @param Event[] $logs */
-    private function reBuffer(array $logs): void
+    private function measure(float $start): void
     {
-        if (count($this->logBuffer) + count($logs) <= $this->maxBufferSize) {
-            $this->logBuffer = array_merge($logs, $this->logBuffer);
-        } else {
-            $this->logsDropped += count($logs);
-            $this->debugLog("Failed to re-buffer logs, buffer full");
+        $this->latencies[] = (($this->clock)() - $start) * 1000;
+        if (count($this->latencies) > 100) {
+            array_shift($this->latencies);
         }
     }
 

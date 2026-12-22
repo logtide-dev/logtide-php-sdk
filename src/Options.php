@@ -18,11 +18,14 @@ final class Options
     private ?string $release = null;
     private int $batchSize = 100;
     private int $flushInterval = 5000;
-    private int $maxBufferSize = 10000;
-    private int $maxRetries = 3;
+    private int $maxBufferSize = 20000;
+    private int $maxBufferBytes = 16 * 1024 * 1024;
+    private int $maxBatchBytes = 5 * 1024 * 1024;
+    private int $flushTimeout = 10000;
+    private int $maxRetries = 30;
     private int $retryDelayMs = 1000;
     private int $circuitBreakerThreshold = 5;
-    private int $circuitBreakerResetMs = 30000;
+    private int $circuitBreakerResetMs = 10000;
     private int $maxBreadcrumbs = 100;
     private float $tracesSampleRate = 1.0;
     private float $sampleRate = 1.0;
@@ -53,8 +56,9 @@ final class Options
     /** @var string[] */
     private array $inAppExcludedPaths = [];
 
-    private float $httpTimeout = 30.0;
-    private float $httpConnectTimeout = 10.0;
+    // short, because PHP sends inside the application's own request
+    private float $httpTimeout = 5.0;
+    private float $httpConnectTimeout = 2.0;
 
     public static function fromArray(array $config): self
     {
@@ -74,6 +78,9 @@ final class Options
             'batch_size' => 'batchSize',
             'flush_interval' => 'flushInterval',
             'max_buffer_size' => 'maxBufferSize',
+            'max_buffer_bytes' => 'maxBufferBytes',
+            'max_batch_bytes' => 'maxBatchBytes',
+            'flush_timeout' => 'flushTimeout',
             'max_retries' => 'maxRetries',
             'retry_delay_ms' => 'retryDelayMs',
             'circuit_breaker_threshold' => 'circuitBreakerThreshold',
@@ -196,6 +203,21 @@ final class Options
     public function getMaxBufferSize(): int
     {
         return $this->maxBufferSize;
+    }
+
+    public function getMaxBufferBytes(): int
+    {
+        return $this->maxBufferBytes;
+    }
+
+    public function getMaxBatchBytes(): int
+    {
+        return $this->maxBatchBytes;
+    }
+
+    public function getFlushTimeout(): int
+    {
+        return $this->flushTimeout;
     }
 
     public function getMaxRetries(): int

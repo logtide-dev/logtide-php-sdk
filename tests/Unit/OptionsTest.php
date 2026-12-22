@@ -19,11 +19,11 @@ final class OptionsTest extends TestCase
         $this->assertNull($options->getEnvironment());
         $this->assertNull($options->getRelease());
         $this->assertSame(100, $options->getBatchSize());
-        $this->assertSame(10000, $options->getMaxBufferSize());
-        $this->assertSame(3, $options->getMaxRetries());
+        $this->assertSame(20000, $options->getMaxBufferSize());
+        $this->assertSame(30, $options->getMaxRetries());
         $this->assertSame(1000, $options->getRetryDelayMs());
         $this->assertSame(5, $options->getCircuitBreakerThreshold());
-        $this->assertSame(30000, $options->getCircuitBreakerResetMs());
+        $this->assertSame(10000, $options->getCircuitBreakerResetMs());
         $this->assertSame(100, $options->getMaxBreadcrumbs());
         $this->assertSame(1.0, $options->getTracesSampleRate());
         $this->assertFalse($options->isDebug());

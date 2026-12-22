@@ -11,11 +11,21 @@ final class CircuitBreaker
     private CircuitState $state = CircuitState::CLOSED;
     private int $failureCount = 0;
     private float $lastFailureTime = 0;
+    private int $trips = 0;
+    private readonly \Closure $clock;
 
     public function __construct(
         private readonly int $threshold = 5,
-        private readonly int $resetMs = 30000,
+        private readonly int $resetMs = 10000,
+        ?\Closure $clock = null,
     ) {
+        $this->clock = $clock ?? static fn (): float => microtime(true);
+    }
+
+    /** Times the breaker opened. */
+    public function getTrips(): int
+    {
+        return $this->trips;
     }
 
     public function canAttempt(): bool
@@ -25,7 +35,7 @@ final class CircuitBreaker
         }
 
         if ($this->state === CircuitState::OPEN) {
-            $elapsed = (microtime(true) - $this->lastFailureTime) * 1000;
+            $elapsed = (($this->clock)() - $this->lastFailureTime) * 1000;
             if ($elapsed >= $this->resetMs) {
                 $this->state = CircuitState::HALF_OPEN;
                 return true;
@@ -45,9 +55,13 @@ final class CircuitBreaker
     public function recordFailure(): void
     {
         $this->failureCount++;
-        $this->lastFailureTime = microtime(true);
+        $this->lastFailureTime = ($this->clock)();
 
-        if ($this->failureCount >= $this->threshold) {
+        // a threshold of 0 turns the breaker off
+        if ($this->threshold > 0 && $this->failureCount >= $this->threshold) {
+            if ($this->state !== CircuitState::OPEN) {
+                $this->trips++;
+            }
             $this->state = CircuitState::OPEN;
         }
     }

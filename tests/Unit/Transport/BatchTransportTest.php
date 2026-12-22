@@ -186,6 +186,9 @@ final class BatchTransportTest extends TestCase
         for ($i = 0; $i < 3; $i++) {
             $batch->sendLogs([$this->createEvent()]);
         }
+        // capture never waits between attempts, an explicit flush does
+        $this->assertSame(0, $batch->getMetrics()['logs_sent']);
+        $batch->flush();
 
         $metrics = $batch->getMetrics();
         $this->assertSame(3, $metrics['logs_sent']);
@@ -199,6 +202,7 @@ final class BatchTransportTest extends TestCase
             'batch_size' => 1,
             'max_retries' => 0,
             'circuit_breaker_threshold' => 2,
+            'retry_delay_ms' => 0,
             'circuit_breaker_reset_ms' => 60000,
         ]);
 
@@ -237,7 +241,7 @@ final class BatchTransportTest extends TestCase
         $batch = $this->createBatchTransport($logTransport, null, [
             'batch_size' => 2,
             'max_buffer_size' => 10,
-            'max_retries' => 0,
+            'max_retries' => 5,
         ]);
 
         $batch->sendLogs([$this->createEvent(), $this->createEvent()]);
