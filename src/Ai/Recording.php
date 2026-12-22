@@ -34,10 +34,9 @@ final class Recording
             if (LogtideSdk::getCurrentHub()->getClient() === null) {
                 return null;
             }
-            // what the helper call captured wins; what it had none of comes from here and now
-            $now = self::capture($options);
-            $conversation = $captured['conversation_id'] ?? $now['conversation_id'];
-            $parent = ($captured['parent'] ?? []) ?: $now['parent'];
+            // a tool runner keeps the context it was made in, an empty one too: what it had none of
+            // must not be taken from whatever request happens to run it
+            $captured ??= self::capture($options);
             $capture = ($options['capture_content'] ?? false) === true;
             $option = $options['conversation_id'] ?? null;
 
@@ -45,7 +44,7 @@ final class Recording
                 'operation' => $format->operation(),
                 'provider' => $options['provider'] ?? $provider,
                 'model' => $body['model'] ?? null,
-                'conversation_id' => $conversation
+                'conversation_id' => $captured['conversation_id']
                     ?? (is_string($option) && $option !== '' ? $option : null)
                     ?? $providerConversation,
                 'capture_content' => $capture,
@@ -57,7 +56,7 @@ final class Recording
                     // the call is still recorded, without its content
                 }
             }
-            $call = AiCall::start($info, $parent);
+            $call = AiCall::start($info, $captured['parent']);
 
             return $call->isRecording() ? $call : null;
         } catch (\Throwable) {

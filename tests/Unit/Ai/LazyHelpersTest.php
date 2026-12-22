@@ -214,6 +214,22 @@ final class LazyHelpersTest extends AiTestCase
         $this->assertArrayNotHasKey('parentSpanId', $calls[2]);
     }
 
+    public function testARunnerKeepsAnEmptyContextToo(): void
+    {
+        $client = wrapAnthropic($this->anthropic());
+        $this->provider->json(self::messageBody());
+        $runner = $client->beta->messages->toolRunner(...self::ask(), tools: [self::tool()]);
+
+        $request = $this->hub->startSpan('another request');
+        withConversation('another', fn () => $runner->runUntilDone());
+
+        $span = $this->span();
+        $this->assertArrayNotHasKey('gen_ai.conversation.id', $span['attrs']);
+        $this->assertArrayNotHasKey('parentSpanId', $span);
+        $this->assertNotSame($request->getTraceId(), $span['traceId']);
+    }
+
+
     public function testRawStreamParsedByTheCaller(): void
     {
         $client = wrapAnthropic($this->anthropic());
