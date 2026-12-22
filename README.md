@@ -113,6 +113,7 @@ $hub->withScope(function () use ($hub) {
 | `service` | `string` | `'unknown'` | Service name for log attribution |
 | `environment` | `string` | `null` | Environment (e.g. `production`, `staging`) |
 | `release` | `string` | `null` | Release / version identifier |
+| `hostname` | `string` | machine name | Host name sent with logs and spans (`server_name` is accepted too); `''` sends none |
 | `batch_size` | `int` | `100` | Logs to batch before sending |
 | `flush_interval` | `int` | `5000` | Flush buffered logs and spans when this many ms passed since the last attempt, checked when something is added and wherever a worker calls `Hub::flushIfDue()` (there is no background timer). `0` turns it off |
 | `max_buffer_size` | `int` | `20000` | Most logs (and, apart, spans) held while they cannot be sent; past it the oldest is dropped |
@@ -151,9 +152,13 @@ PHP has no background thread, so logs and spans are sent from your own process: 
 - At the end of a web request logs and spans together get 5 seconds. A server that does not answer holds the request that long, once.
 - A custom `HttpClientInterface` may return a refusal or throw it. A thrown one counts by its status when the exception carries it (a response, `getStatusCode()` or its code); it can only be held to the limits above if the request timeouts it uses are short.
 - A batch the server refuses with 400 or 413 is halved until only the refused entry is dropped. When two batches of 10 entries or more in a row are refused in full, the following ones are sent once and dropped whole, until one is accepted. 401, 403 and other 4xx drop the batch.
-- `getMetrics()` of the `BatchTransport` counts what was sent and dropped.
+- `getMetrics()` on the client (`\LogTide\LogtideSdk::getCurrentHub()->getClient()`) counts what was sent and dropped.
 
 ## Distributed Tracing
+
+A log captured inside a span carries its trace and span id. Outside a span it carries neither, except the trace id of an inbound `traceparent`. Every root span starts a trace of its own.
+
+In a process that serves many requests or jobs, each one gets its own scope (tags, user, breadcrumbs, trace): through the framework middleware, around queue jobs, Messenger messages and Octane requests, and by itself in every Swoole coroutine. In a loop of your own, wrap each unit in `\LogTide\withScope()`.
 
 ```php
 use LogTide\Enum\SpanKind;
