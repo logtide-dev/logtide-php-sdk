@@ -38,6 +38,9 @@ final class FatalErrorListenerIntegration implements IntegrationInterface
             }
 
             $hub = LogtideSdk::getCurrentHub();
+            if ($hub instanceof \LogTide\State\Hub) {
+                $hub->beginShutdown();
+            }
             $serialized = ErrorSerializer::serializePhpError(
                 $error['type'],
                 $error['message'],

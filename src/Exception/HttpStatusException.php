@@ -18,8 +18,43 @@ class HttpStatusException extends LogtideException
 
     public static function fromResponse(HttpResponse $response): self
     {
+        return new self($response->statusCode, self::retryAfterOf($response->headers));
+    }
+
+    /**
+     * For a client that throws on a refusal: the status the exception carries, in a response, a
+     * getStatusCode() method or its code. Null when it carries none.
+     */
+    public static function fromThrowable(\Throwable $error): ?self
+    {
+        try {
+            $status = null;
+            $headers = [];
+            $response = method_exists($error, 'getResponse') ? $error->getResponse() : null;
+            if (is_object($response) && method_exists($response, 'getStatusCode')) {
+                $status = $response->getStatusCode();
+                if (method_exists($response, 'getHeaders')) {
+                    // false: Symfony's responses would otherwise throw here
+                    $headers = (array) $response->getHeaders(false);
+                }
+            } elseif (method_exists($error, 'getStatusCode')) {
+                $status = $error->getStatusCode();
+            }
+            $status ??= $error->getCode();
+
+            return is_int($status) && $status >= 400 && $status <= 599
+                ? new self($status, self::retryAfterOf($headers))
+                : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** @param array<array-key, mixed> $headers */
+    private static function retryAfterOf(array $headers): ?float
+    {
         $retryAfter = null;
-        foreach ($response->headers as $name => $value) {
+        foreach ($headers as $name => $value) {
             if (strtolower((string) $name) !== 'retry-after') {
                 continue;
             }
@@ -31,6 +66,6 @@ class HttpStatusException extends LogtideException
             }
         }
 
-        return new self($response->statusCode, $retryAfter);
+        return $retryAfter;
     }
 }

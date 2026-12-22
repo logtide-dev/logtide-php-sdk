@@ -5,15 +5,17 @@ declare(strict_types=1);
 namespace LogTide\Transport;
 
 use LogTide\Event;
-use LogTide\Exception\HttpStatusException;
 use LogTide\HttpClient\HttpClientInterface;
+use LogTide\HttpClient\TimeLimitInterface;
 use LogTide\Options;
 use LogTide\Tracing\Span;
 use LogTide\Util\Json;
 use LogTide\Version;
 
-final class OtlpHttpTransport implements TransportInterface
+final class OtlpHttpTransport implements TransportInterface, TimeLimitInterface
 {
+    use PostsToServer;
+
     public function __construct(
         private readonly string $apiUrl,
         private readonly string $apiKey,
@@ -35,7 +37,7 @@ final class OtlpHttpTransport implements TransportInterface
 
         $payload = $this->buildOtlpPayload($spans);
 
-        $response = $this->httpClient->post(
+        $this->post(
             "{$this->apiUrl}/v1/otlp/traces",
             [
                 'Content-Type' => 'application/json',
@@ -43,9 +45,6 @@ final class OtlpHttpTransport implements TransportInterface
             ],
             json_encode($payload, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR),
         );
-        if (!$response->isSuccessful()) {
-            throw HttpStatusException::fromResponse($response);
-        }
     }
 
     /**

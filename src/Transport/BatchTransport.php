@@ -6,6 +6,7 @@ namespace LogTide\Transport;
 
 use LogTide\Event;
 use LogTide\Exception\HttpStatusException;
+use LogTide\HttpClient\TimeLimitInterface;
 use LogTide\Options;
 use LogTide\Tracing\Span;
 use LogTide\Util\CircuitBreaker;
@@ -31,6 +32,9 @@ final class BatchTransport implements TransportInterface
     /** Seconds after which a capture starts no further request. */
     private const CAPTURE_BUDGET = 1.0;
 
+    /** Seconds that logs and spans together may take at the end of a web request. */
+    private const SHUTDOWN_BUDGET = 5.0;
+
     private readonly DeliveryQueue $logs;
 
     private readonly DeliveryQueue $spans;
@@ -45,6 +49,8 @@ final class BatchTransport implements TransportInterface
     private readonly \Closure $clock;
     private readonly \Closure $sleep;
     private readonly \Closure $processId;
+    private readonly bool $web;
+    private ?float $shutdownAt = null;
 
     private float $lastTimedFlush;
     private int $pid;
@@ -60,6 +66,7 @@ final class BatchTransport implements TransportInterface
      * @param \Closure(): float|null $clock seconds, for tests
      * @param \Closure(float): void|null $sleep for tests
      * @param \Closure(): int|null $processId for tests
+     * @param bool|null $web whether this serves a web request, for tests
      */
     public function __construct(
         private readonly TransportInterface $logTransport,
@@ -68,7 +75,9 @@ final class BatchTransport implements TransportInterface
         ?\Closure $clock = null,
         ?\Closure $sleep = null,
         ?\Closure $processId = null,
+        ?bool $web = null,
     ) {
+        $this->web = $web ?? (PHP_SAPI !== 'cli' && PHP_SAPI !== 'phpdbg');
         $this->batchSize = max(1, min(self::MAX_ENTRIES, $options->getBatchSize()));
         $this->maxBatchBytes = $options->getMaxBatchBytes();
         $this->maxRetries = $options->getMaxRetries();
@@ -140,10 +149,9 @@ final class BatchTransport implements TransportInterface
         }
         $this->lastTimedFlush = ($this->clock)();
         $deadline = ($this->clock)() + ($timeoutMs === null ? $this->flushTimeout : $timeoutMs / 1000);
-        $mayPause = PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg';
         foreach ([$this->logs, $this->spans] as $queue) {
             $queue->draining = true;
-            $this->drain($queue, $deadline, true, $mayPause);
+            $this->drain($queue, $deadline, true, !$this->web, true);
         }
     }
 
@@ -157,6 +165,19 @@ final class BatchTransport implements TransportInterface
         $this->checkProcess();
         if (!$this->closed) {
             $this->sendWhatIsDue();
+        }
+    }
+
+    /**
+     * The process is ending. In a web request, everything sent from now on shares one time limit,
+     * so a server that does not answer holds the response once.
+     *
+     * @internal
+     */
+    public function beginShutdown(): void
+    {
+        if ($this->web) {
+            $this->shutdownAt ??= ($this->clock)() + self::SHUTDOWN_BUDGET;
         }
     }
 
@@ -224,11 +245,24 @@ final class BatchTransport implements TransportInterface
         }
     }
 
-    private function drain(DeliveryQueue $queue, float $deadline, bool $force, bool $mayPause): void
-    {
+    /** @param bool $bounded whether a request may not outlast the deadline */
+    private function drain(
+        DeliveryQueue $queue,
+        float $deadline,
+        bool $force,
+        bool $mayPause,
+        bool $bounded = false,
+    ): void {
         // one request at a time: a capture made while one is under way only buffers
         if ($queue->sending) {
             return;
+        }
+        if ($this->shutdownAt !== null) {
+            $deadline = min($deadline, $this->shutdownAt);
+            $bounded = true;
+            if ($deadline - ($this->clock)() <= 0) {
+                return;
+            }
         }
         $queue->sending = true;
         try {
@@ -239,7 +273,7 @@ final class BatchTransport implements TransportInterface
                 if (!$force && (($this->clock)() < $queue->nextAttemptAt || !$queue->breaker->canAttempt())) {
                     break;
                 }
-                $delivered = $this->attempt($queue);
+                $delivered = $this->attempt($queue, $bounded ? max(0.001, $deadline - ($this->clock)()) : null);
                 $force = false;
                 if (!$delivered) {
                     if (!$mayPause || $queue->breaker->getState() === \LogTide\Enum\CircuitState::OPEN) {
@@ -266,8 +300,12 @@ final class BatchTransport implements TransportInterface
     }
 
     /** Sends one batch. False when it has to be tried again later. */
-    private function attempt(DeliveryQueue $queue): bool
+    private function attempt(DeliveryQueue $queue, ?float $timeLimit): bool
     {
+        $transport = $queue === $this->logs ? $this->logTransport : $this->spanTransport;
+        if ($transport instanceof TimeLimitInterface) {
+            $transport->limitTo($timeLimit);
+        }
         // an attempt forced while the breaker is open counts neither as a retry nor for the breaker
         $forced = !$queue->breaker->canAttempt();
         $batch = $queue->take(self::MAX_ENTRIES, $this->maxBatchBytes);

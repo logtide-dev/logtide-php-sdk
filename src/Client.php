@@ -159,6 +159,14 @@ final class Client implements ClientInterface
         }
     }
 
+    /** @internal the process is ending */
+    public function beginShutdown(): void
+    {
+        if ($this->transport instanceof BatchTransport) {
+            $this->transport->beginShutdown();
+        }
+    }
+
     public function close(): void
     {
         if ($this->closed) {

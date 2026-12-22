@@ -297,8 +297,12 @@ final class AiCall
     public static function endAll(): void
     {
         try {
+            $hub = LogtideSdk::getCurrentHub();
+            if ($hub instanceof \LogTide\State\Hub) {
+                $hub->beginShutdown();
+            }
             self::endOpen();
-            LogtideSdk::getCurrentHub()->flush();
+            $hub->flush();
         } catch (\Throwable) {
         }
     }

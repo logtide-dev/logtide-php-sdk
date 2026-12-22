@@ -32,6 +32,28 @@ final class RealServerTest extends TestCase
         }
     }
 
+    /**
+     * @dataProvider clients
+     * @param class-string<HttpClientInterface> $client
+     */
+    public function testARequestCanBeGivenLessTime(string $client): void
+    {
+        $this->skipWithout($client);
+        $silent = stream_socket_server('tcp://127.0.0.1:0');
+        $http = new $client(30.0, 30.0);
+        $this->assertInstanceOf(\LogTide\HttpClient\TimeLimitInterface::class, $http);
+        $http->limitTo(0.5);
+        $start = microtime(true);
+        try {
+            $http->post('http://' . stream_socket_get_name($silent, false), [], '{}');
+            $this->fail('expected a timeout');
+        } catch (\RuntimeException) {
+        }
+
+        $this->assertLessThan(3.0, microtime(true) - $start);
+        fclose($silent);
+    }
+
     private function transport(string $client, string $url, array $config = []): BatchTransport
     {
         return new BatchTransport(

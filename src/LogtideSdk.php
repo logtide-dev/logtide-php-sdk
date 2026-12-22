@@ -24,6 +24,7 @@ final class LogtideSdk
         self::$currentHub = $hub;
 
         register_shutdown_function(function () use ($hub): void {
+            $hub->beginShutdown();
             $hub->finishOpenSpans();
             $hub->flush();
         });

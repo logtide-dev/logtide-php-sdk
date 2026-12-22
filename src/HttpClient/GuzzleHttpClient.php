@@ -7,11 +7,13 @@ namespace LogTide\HttpClient;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 
-final class GuzzleHttpClient implements HttpClientInterface
+final class GuzzleHttpClient implements HttpClientInterface, TimeLimitInterface
 {
+    private ?float $limit = null;
+
     private readonly Client $client;
 
-    public function __construct(float $timeout = 30.0, float $connectTimeout = 10.0)
+    public function __construct(private readonly float $timeout = 30.0, private readonly float $connectTimeout = 10.0)
     {
         $this->client = new Client([
             'timeout' => $timeout,
@@ -21,13 +23,21 @@ final class GuzzleHttpClient implements HttpClientInterface
         ]);
     }
 
+    public function limitTo(?float $seconds): void
+    {
+        $this->limit = $seconds;
+    }
+
     public function post(string $url, array $headers, string $body): HttpResponse
     {
         try {
             $response = $this->client->post($url, [
                 'headers' => $headers,
                 'body' => $body,
-            ]);
+            ] + ($this->limit === null ? [] : [
+                'timeout' => max(0.001, min($this->timeout, $this->limit)),
+                'connect_timeout' => max(0.001, min($this->connectTimeout, $this->limit)),
+            ]));
 
             return new HttpResponse(
                 $response->getStatusCode(),

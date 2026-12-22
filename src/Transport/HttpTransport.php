@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace LogTide\Transport;
 
 use LogTide\Event;
-use LogTide\Exception\HttpStatusException;
 use LogTide\HttpClient\HttpClientInterface;
+use LogTide\HttpClient\TimeLimitInterface;
 use LogTide\Tracing\Span;
 
-final class HttpTransport implements TransportInterface
+final class HttpTransport implements TransportInterface, TimeLimitInterface
 {
+    use PostsToServer;
+
     public function __construct(
         private readonly string $apiUrl,
         private readonly string $apiKey,
@@ -27,7 +29,7 @@ final class HttpTransport implements TransportInterface
         $entries = array_filter(array_map(fn(Event $e) => $e->toJson(), $events), 'is_string');
         $payload = '{"logs":[' . implode(',', $entries) . ']}';
 
-        $response = $this->httpClient->post(
+        $this->post(
             "{$this->apiUrl}/api/v1/ingest",
             [
                 'Content-Type' => 'application/json',
@@ -35,9 +37,6 @@ final class HttpTransport implements TransportInterface
             ],
             $payload,
         );
-        if (!$response->isSuccessful()) {
-            throw HttpStatusException::fromResponse($response);
-        }
     }
 
     public function sendSpans(array $spans): void

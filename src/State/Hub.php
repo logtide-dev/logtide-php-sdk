@@ -264,6 +264,19 @@ final class Hub implements HubInterface
         }
     }
 
+    /** @internal the process is ending; not part of HubInterface */
+    public function beginShutdown(): void
+    {
+        try {
+            $client = $this->getClient();
+            if ($client instanceof \LogTide\Client) {
+                $client->beginShutdown();
+            }
+        } catch (\Throwable) {
+            // telemetry must never break the host application
+        }
+    }
+
     public function flush(): void
     {
         $client = $this->getClient();
