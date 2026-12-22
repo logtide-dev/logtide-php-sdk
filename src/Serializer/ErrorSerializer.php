@@ -6,19 +6,25 @@ namespace LogTide\Serializer;
 
 final class ErrorSerializer
 {
-    public static function serialize(\Throwable $exception): array
+    /** The server keeps this many frames of a trace, and this many causes of a chain. */
+    private const MAX_FRAMES = 100;
+
+    private const MAX_CAUSES = 10;
+
+    public static function serialize(\Throwable $exception, int $depth = 0): array
     {
         $result = [
             'type' => get_class($exception),
             'message' => $exception->getMessage(),
+            'language' => 'php',
             'code' => $exception->getCode(),
             'file' => $exception->getFile(),
             'line' => $exception->getLine(),
             'stacktrace' => self::parseStacktrace($exception),
         ];
 
-        if ($previous = $exception->getPrevious()) {
-            $result['cause'] = self::serialize($previous);
+        if ($depth < self::MAX_CAUSES && ($previous = $exception->getPrevious()) !== null) {
+            $result['cause'] = self::serialize($previous, $depth + 1);
         }
 
         return $result;
@@ -50,7 +56,8 @@ final class ErrorSerializer
             $frames[] = $entry;
         }
 
-        return $frames;
+        // outermost call first, as every SDK sends them
+        return array_slice(array_reverse($frames), 0, self::MAX_FRAMES);
     }
 
     public static function serializePhpError(int $severity, string $message, string $file, int $line): array
@@ -58,6 +65,7 @@ final class ErrorSerializer
         return [
             'type' => self::errorLevelToString($severity),
             'message' => $message,
+            'language' => 'php',
             'file' => $file,
             'line' => $line,
         ];

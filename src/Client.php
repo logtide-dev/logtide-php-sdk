@@ -159,6 +159,17 @@ final class Client implements ClientInterface
         }
     }
 
+    /**
+     * What was delivered and what was lost, when the SDK's own transport is in use: see
+     * BatchTransport::getMetrics(). Empty with another transport.
+     *
+     * @return array<string, int|float|string>
+     */
+    public function getMetrics(): array
+    {
+        return $this->transport instanceof BatchTransport ? $this->transport->getMetrics() : [];
+    }
+
     /** @internal the process is ending */
     public function beginShutdown(): void
     {
@@ -220,6 +231,8 @@ final class Client implements ClientInterface
             }
         }
 
+        $this->nameTheHost($event);
+
         $beforeSend = $this->options->getBeforeSend();
         if ($beforeSend !== null) {
             $event = $beforeSend($event, $hint);
@@ -234,6 +247,18 @@ final class Client implements ClientInterface
         }
 
         return $event;
+    }
+
+    private function nameTheHost(Event $event): void
+    {
+        $hostname = $this->options->getHostname();
+        $event->setHostname($hostname);
+        // the older spelling in the metadata says the same
+        if ($this->options->hasHostnameOption()) {
+            $metadata = $event->getMetadata();
+            unset($metadata['server_name']);
+            $event->setMetadata($metadata + ($hostname === null ? [] : ['server_name' => $hostname]));
+        }
     }
 
     private function shouldSampleLog(): bool

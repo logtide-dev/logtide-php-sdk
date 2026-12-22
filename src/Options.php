@@ -16,6 +16,8 @@ final class Options
     private string $service = 'unknown';
     private ?string $environment = null;
     private ?string $release = null;
+    private ?string $hostname = null;
+    private ?string $serverName = null;
     private int $batchSize = 100;
     private int $flushInterval = 5000;
     private int $maxBufferSize = 20000;
@@ -106,6 +108,8 @@ final class Options
             'service' => 'service',
             'environment' => 'environment',
             'release' => 'release',
+            'hostname' => 'hostname',
+            'server_name' => 'serverName',
         ];
 
         $directKeys = [
@@ -183,6 +187,23 @@ final class Options
     public function getEnvironment(): ?string
     {
         return $this->environment;
+    }
+
+    /**
+     * The host name sent with logs and spans: the `hostname` option (`server_name` is accepted
+     * too), else the machine's. An empty option sends none.
+     */
+    public function getHostname(): ?string
+    {
+        $name = $this->hostname ?? $this->serverName ?? (string) gethostname();
+
+        return $name === '' ? null : $name;
+    }
+
+    /** Whether the host name is the application's choice. */
+    public function hasHostnameOption(): bool
+    {
+        return $this->hostname !== null || $this->serverName !== null;
     }
 
     public function getRelease(): ?string

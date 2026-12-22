@@ -181,6 +181,10 @@ final class OtlpHttpTransport implements TransportInterface, TimeLimitInterface
             $attrs[] = ['key' => 'deployment.environment', 'value' => ['stringValue' => $env]];
         }
 
+        if (($hostname = $this->options->getHostname()) !== null) {
+            $attrs[] = ['key' => 'host.name', 'value' => ['stringValue' => $hostname]];
+        }
+
         if ($release = $this->options->getRelease()) {
             $attrs[] = ['key' => 'service.version', 'value' => ['stringValue' => $release]];
         }
@@ -219,7 +223,7 @@ final class OtlpHttpTransport implements TransportInterface, TimeLimitInterface
             return null;
         }
         if (is_string($value)) {
-            return ['stringValue' => $value];
+            return ['stringValue' => Json::text($value)];
         }
         if (is_bool($value)) {
             return ['boolValue' => $value];
@@ -233,6 +237,12 @@ final class OtlpHttpTransport implements TransportInterface, TimeLimitInterface
                 return ['doubleValue' => $value];
             }
             return ['stringValue' => is_nan($value) ? 'NaN' : ($value > 0 ? 'Infinity' : '-Infinity')];
+        }
+        if ($value instanceof \DateTimeInterface) {
+            return ['stringValue' => $value->format('Y-m-d\TH:i:s.uP')];
+        }
+        if ($value instanceof \Closure) {
+            return ['stringValue' => Json::function($value)];
         }
         if ($value instanceof \BackedEnum) {
             return self::toOtlpValue($value->value, $depth + 1);
@@ -268,7 +278,7 @@ final class OtlpHttpTransport implements TransportInterface, TimeLimitInterface
     private static function json(mixed $value): ?string
     {
         try {
-            $json = json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+            $json = json_encode(Json::clean($value), JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
             // jsonSerialize() and __toString() are the application's and may throw
             // @phpstan-ignore-next-line
         } catch (\Throwable) {

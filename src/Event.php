@@ -27,6 +27,8 @@ final class Event
 
     private ?string $frozen = null;
 
+    private ?string $hostname = null;
+
     /** An entry over this size has its metadata trimmed. */
     private const MAX_BYTES = 102400;
 
@@ -196,6 +198,16 @@ final class Event
         $this->environment = $environment;
     }
 
+    public function getHostname(): ?string
+    {
+        return $this->hostname;
+    }
+
+    public function setHostname(?string $hostname): void
+    {
+        $this->hostname = $hostname;
+    }
+
     public function getRelease(): ?string
     {
         return $this->release;
@@ -214,7 +226,7 @@ final class Event
      */
     public function freeze(): ?string
     {
-        $json = Json::encode($this->toArray());
+        $json = $this->encode();
         if ($json !== null && strlen($json) > self::MAX_BYTES) {
             $json = $this->trimmed() ?? $json;
         }
@@ -225,7 +237,15 @@ final class Event
     /** @internal the entry as JSON: what freeze() wrote, else the entry as it is */
     public function toJson(): ?string
     {
-        return $this->frozen ?? Json::encode($this->toArray());
+        return $this->frozen ?? $this->encode();
+    }
+
+    private function encode(): ?string
+    {
+        $data = $this->toArray();
+        $data['metadata'] = Json::clean($data['metadata']);
+
+        return Json::encode($data);
     }
 
     /** The entry with long values of its metadata cut, shorter and shorter until it fits. */
@@ -273,6 +293,10 @@ final class Event
             // forces `{}` so default `captureLog(...)` calls validate cleanly.
             'metadata' => $meta === [] ? new \stdClass() : $meta,
         ];
+
+        if ($this->hostname !== null && $this->hostname !== '') {
+            $data['hostname'] = $this->hostname;
+        }
 
         if ($this->traceId !== null) {
             $data['trace_id'] = $this->traceId;
