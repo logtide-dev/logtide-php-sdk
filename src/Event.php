@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LogTide;
 
 use LogTide\Enum\LogLevel;
+use LogTide\Util\Json;
 
 final class Event
 {
@@ -23,6 +24,11 @@ final class Event
     private ?array $stacktrace = null;
     private ?string $environment = null;
     private ?string $release = null;
+
+    private ?string $frozen = null;
+
+    /** An entry over this size has its metadata trimmed. */
+    private const MAX_BYTES = 102400;
 
     public function __construct(
         LogLevel $level,
@@ -198,6 +204,58 @@ final class Event
     public function setRelease(?string $release): void
     {
         $this->release = $release;
+    }
+
+    /**
+     * Writes the entry down as it is now, so that it can be sent however late. Null when it cannot
+     * be written at all.
+     *
+     * @internal
+     */
+    public function freeze(): ?string
+    {
+        $json = Json::encode($this->toArray());
+        if ($json !== null && strlen($json) > self::MAX_BYTES) {
+            $json = $this->trimmed() ?? $json;
+        }
+
+        return $this->frozen = $json;
+    }
+
+    /** @internal the entry as JSON: what freeze() wrote, else the entry as it is */
+    public function toJson(): ?string
+    {
+        return $this->frozen ?? Json::encode($this->toArray());
+    }
+
+    /** The entry with long values of its metadata cut, shorter and shorter until it fits. */
+    private function trimmed(): ?string
+    {
+        $data = $this->toArray();
+        $metadata = (array) Json::clean($data['metadata']);
+        $metadata['_truncated'] = true;
+        foreach ([8192, 1024, 128] as $max) {
+            $data['metadata'] = self::cut($metadata, $max);
+            $json = Json::encode($data);
+            if ($json !== null && strlen($json) <= self::MAX_BYTES) {
+                return $json;
+            }
+        }
+        $data['metadata'] = ['_truncated' => true, 'sdk' => $metadata['sdk'] ?? null];
+
+        return Json::encode($data);
+    }
+
+    private static function cut(mixed $value, int $max): mixed
+    {
+        if (is_string($value)) {
+            return strlen($value) > $max ? substr($value, 0, $max) : $value;
+        }
+        if (is_array($value)) {
+            return array_map(static fn (mixed $item): mixed => self::cut($item, $max), $value);
+        }
+
+        return $value instanceof \stdClass ? (object) self::cut((array) $value, $max) : $value;
     }
 
     public function toArray(): array

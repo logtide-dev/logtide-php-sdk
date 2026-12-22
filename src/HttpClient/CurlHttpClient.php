@@ -31,8 +31,8 @@ final class CurlHttpClient implements HttpClientInterface
             CURLOPT_POSTFIELDS => $body,
             CURLOPT_HTTPHEADER => $headerLines,
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => (int) $this->timeout,
-            CURLOPT_CONNECTTIMEOUT => (int) $this->connectTimeout,
+            CURLOPT_TIMEOUT_MS => (int) ($this->timeout * 1000),
+            CURLOPT_CONNECTTIMEOUT_MS => (int) ($this->connectTimeout * 1000),
             CURLOPT_ENCODING => 'gzip',
             CURLOPT_HEADERFUNCTION => function ($curl, $header) use (&$responseHeaders) {
                 $parts = explode(':', $header, 2);
@@ -46,7 +46,6 @@ final class CurlHttpClient implements HttpClientInterface
         $responseBody = curl_exec($ch);
         $statusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
-        curl_close($ch);
 
         if ($responseBody === false) {
             throw new \RuntimeException("cURL request failed: {$error}");

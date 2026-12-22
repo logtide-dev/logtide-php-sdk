@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LogTide\Transport;
 
 use LogTide\Event;
+use LogTide\Exception\HttpStatusException;
 use LogTide\HttpClient\HttpClientInterface;
 use LogTide\Tracing\Span;
 
@@ -23,11 +24,10 @@ final class HttpTransport implements TransportInterface
             return;
         }
 
-        $payload = json_encode([
-            'logs' => array_map(fn(Event $e) => $e->toArray(), $events),
-        ], JSON_THROW_ON_ERROR);
+        $entries = array_filter(array_map(fn(Event $e) => $e->toJson(), $events), 'is_string');
+        $payload = '{"logs":[' . implode(',', $entries) . ']}';
 
-        $this->httpClient->post(
+        $response = $this->httpClient->post(
             "{$this->apiUrl}/api/v1/ingest",
             [
                 'Content-Type' => 'application/json',
@@ -35,6 +35,9 @@ final class HttpTransport implements TransportInterface
             ],
             $payload,
         );
+        if (!$response->isSuccessful()) {
+            throw HttpStatusException::fromResponse($response);
+        }
     }
 
     public function sendSpans(array $spans): void

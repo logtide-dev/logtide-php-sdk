@@ -16,6 +16,8 @@ final class GuzzleHttpClient implements HttpClientInterface
         $this->client = new Client([
             'timeout' => $timeout,
             'connect_timeout' => $connectTimeout,
+            // the transport decides what a status means
+            'http_errors' => false,
         ]);
     }
 
