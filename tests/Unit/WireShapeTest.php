@@ -65,7 +65,7 @@ final class WireShapeTest extends TestCase
         throw new \RuntimeException('boom', 1, new \LogicException('root'));
     }
 
-    public function testFramesGoFromTheOutermostAndSayTheLanguage(): void
+    public function testFramesGoFromTheInnermostAndSayTheLanguage(): void
     {
         try {
             self::boom();
@@ -74,8 +74,7 @@ final class WireShapeTest extends TestCase
 
         $serialized = ErrorSerializer::serialize($e);
 
-        $functions = array_column($serialized['stacktrace'], 'function');
-        $this->assertSame('boom', end($functions));
+        $this->assertSame('boom', $serialized['stacktrace'][0]['function']);
         $this->assertSame('php', $serialized['language']);
         $this->assertSame('php', $serialized['cause']['language']);
         $this->assertSame('php', ErrorSerializer::serializePhpError(E_WARNING, 'w', 'f', 1)['language']);

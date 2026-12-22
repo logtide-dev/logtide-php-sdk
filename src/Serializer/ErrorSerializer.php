@@ -56,8 +56,14 @@ final class ErrorSerializer
             $frames[] = $entry;
         }
 
-        // outermost call first, as every SDK sends them
-        return array_slice(array_reverse($frames), 0, self::MAX_FRAMES);
+        // innermost call first, as PHP lists them: the server groups errors by the first application
+        // frames. PHP gives a frame the line of the call into the function; where the throw is in that
+        // same file, the line of the throw says more, and changes no group (lines are not part of it).
+        if (($frames[0]['file'] ?? null) === $exception->getFile()) {
+            $frames[0]['line'] = $exception->getLine();
+        }
+
+        return array_slice($frames, 0, self::MAX_FRAMES);
     }
 
     public static function serializePhpError(int $severity, string $message, string $file, int $line): array

@@ -254,28 +254,40 @@ final class Event
         $data = $this->toArray();
         $metadata = (array) Json::clean($data['metadata']);
         $metadata['_truncated'] = true;
-        foreach ([8192, 1024, 128] as $max) {
-            $data['metadata'] = self::cut($metadata, $max);
+        // long values are cut first, then the outermost frames of the traces go. Traces are never
+        // cut inside: a shortened file path would put the error in another group.
+        foreach ([[8192, 100], [1024, 100], [128, 100], [128, 50], [128, 25], [128, 10]] as [$max, $frames]) {
+            $data['metadata'] = self::cut($metadata, $max, $frames);
             $json = Json::encode($data);
             if ($json !== null && strlen($json) <= self::MAX_BYTES) {
                 return $json;
             }
         }
-        $data['metadata'] = ['_truncated' => true, 'sdk' => $metadata['sdk'] ?? null];
+        $kept = array_intersect_key($metadata, ['exception' => true, 'stacktrace' => true, 'sdk' => true]);
+        $data['metadata'] = ['_truncated' => true] + self::cut($kept, 128, 5);
 
         return Json::encode($data);
     }
 
-    private static function cut(mixed $value, int $max): mixed
+    private static function cut(mixed $value, int $max, int $frames): mixed
     {
         if (is_string($value)) {
             return strlen($value) > $max ? substr($value, 0, $max) : $value;
         }
-        if (is_array($value)) {
-            return array_map(static fn (mixed $item): mixed => self::cut($item, $max), $value);
+        if ($value instanceof \stdClass) {
+            return (object) self::cut((array) $value, $max, $frames);
+        }
+        if (!is_array($value)) {
+            return $value;
+        }
+        $result = [];
+        foreach ($value as $key => $item) {
+            $result[$key] = $key === 'stacktrace' && is_array($item) && array_is_list($item)
+                ? array_slice($item, 0, $frames)
+                : self::cut($item, $max, $frames);
         }
 
-        return $value instanceof \stdClass ? (object) self::cut((array) $value, $max) : $value;
+        return $result;
     }
 
     public function toArray(): array
