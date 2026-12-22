@@ -279,8 +279,6 @@ final class OtlpHttpTransport implements TransportInterface, TimeLimitInterface
     {
         try {
             $json = json_encode(Json::clean($value), JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
-            // jsonSerialize() and __toString() are the application's and may throw
-            // @phpstan-ignore-next-line
         } catch (\Throwable) {
             return '[unreadable]';
         }

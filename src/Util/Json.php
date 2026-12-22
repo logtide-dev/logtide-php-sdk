@@ -67,7 +67,11 @@ final class Json
         return '[function ' . ($class === null ? '' : "{$class}::") . $function->getName() . ']';
     }
 
-    /** Whether the array a reference points to holds that same reference: it is inside itself. */
+    /**
+     * Whether the array a reference points to holds that same reference: it is inside itself.
+     *
+     * @param array<array-key, mixed> $array
+     */
     private static function holds(array $array, string $reference): bool
     {
         foreach ($array as $key => $item) {
